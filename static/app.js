@@ -132,6 +132,7 @@
       $("#model-input").value = "";
     }
     updateModelDefault(applySavedDefaults || providerChanged);
+    $("#provider-overrides").hidden = !state.auth?.user?.is_admin;  // per-cook model override: admins only
     updateRecipePeek();
     renderGuidanceSummary();
     updateStartAvailability();
@@ -158,13 +159,15 @@
     const provider = state.config?.providers?.find((item) => item.id === $("#provider-select").value);
     const model = $("#model-input").value.trim() || provider?.default_model || "model not selected";
     $("#guidance-summary").textContent = provider ? `${provider.name} · ${model}` : "Choose a configured model to guide this recipe.";
-    const defaultProvider = state.config?.providers?.find((item) => item.id === state.config?.defaults?.provider);
-    const unavailableDefault = Boolean(state.config?.defaults?.provider && !defaultProvider?.configured);
-    $("#provider-locked-notice").hidden = !unavailableDefault;
-    if (unavailableDefault) {
-      $("#provider-locked-notice p").textContent = defaultProvider?.id === "bedrock" && defaultProvider.locked
-        ? "Bedrock is the saved default, but its settings are locked. Unlock it to start a session."
-        : `${defaultProvider?.name || "The saved provider"} is not configured. Configure it in Settings or choose a session override.`;
+    const bedrock = state.config?.providers?.find((item) => item.id === "bedrock");
+    const unavailable = Boolean(bedrock && (!bedrock.configured || !bedrock.default_model));
+    $("#provider-locked-notice").hidden = !unavailable;
+    if (unavailable) {
+      $("#provider-locked-text").textContent = bedrock.locked
+        ? "The shared AWS connection is locked after a restart. An administrator must unlock it in Settings to start cooking."
+        : !bedrock.configured
+        ? "The shared AWS connection isn't set up yet. An administrator can add it in Settings."
+        : "No shared model is selected yet. An administrator can choose one in Settings.";
     }
   }
 
@@ -272,13 +275,23 @@
     if (!settings) return;
     const initialized = Boolean(settings.vault.initialized);
     const unlocked = initialized && !settings.vault.locked;
+    const canManage = settings.can_manage !== false;
+    document.querySelectorAll("#settings-panel .admin-only").forEach((node) => { node.hidden = !canManage; });
+    $("#shared-connection-panel").hidden = canManage;
+    const sharedModel = settings.defaults?.model || settings.bedrock?.model || "";
+    $("#shared-connection-status").textContent = !initialized
+      ? "Not set up yet. Ask an administrator to save the shared AWS connection."
+      : !unlocked ? "Locked after a restart. Ask an administrator to unlock it; manual cooking controls still work."
+      : settings.bedrock?.has_credentials ? `Ready${settings.bedrock.region ? ` · ${settings.bedrock.region}` : ""}${sharedModel ? ` · ${sharedModel}` : ""}`
+      : "No connection saved yet. Ask an administrator to add one.";
+    $("#shared-connection-badge").textContent = unlocked && settings.bedrock?.has_credentials ? "Ready" : initialized && !unlocked ? "Locked" : "Not set up";
     $("#vault-init-form").hidden = initialized;
     $("#vault-unlock-form").hidden = !initialized || unlocked;
     $("#vault-locked-controls").hidden = !unlocked;
     $("#vault-lock-button").disabled = !unlocked;
     $("#vault-status").textContent = !initialized
-      ? "Not initialized. Create a passphrase to save Bedrock credentials."
-      : unlocked ? "Unlocked for this server run." : "Locked. Unlock after a restart to use saved Bedrock settings.";
+      ? "Not initialized. Create a passphrase to save the shared Bedrock credentials."
+      : unlocked ? "Unlocked for everyone on this server run." : "Locked. Unlock after a restart or deploy so everyone can use Bedrock.";
 
     const bedrock = settings.bedrock || {};
     const source = bedrock.source || "none";
@@ -829,11 +842,13 @@
     return true;
   }
 
+  // Mixed initiative (docs/v3.md F3): "monitoring" changes steps visually only and speaks just
+  // timers and camera alerts; "assistive" also announces each step, and when the camera advanced it.
   function announceStateChange(previous, current, source) {
-    if (state.recipe && previous.step_index !== current.step_index) {
+    if (state.recipe && previous.step_index !== current.step_index && current.mode === "assistive") {
       const step = state.recipe.steps[current.step_index];
-      if (current.mode === "assistive") speak(`${step.title}. ${step.instruction}`);
-      else if (current.mode === "monitoring") speak(`Next step: ${step.title}.`);
+      const lead = source === "observation" && current.step_index > previous.step_index ? "That step looks done. " : "";
+      speak(`${lead}${step.title}. ${step.instruction}`);
     }
     if (state.recipe && previous.mode !== current.mode && current.mode === "assistive") {
       const step = state.recipe.steps[current.step_index];
@@ -873,6 +888,8 @@
     $("#session-recipe-name").textContent = recipe.name;
     $("#session-title").textContent = session.status === "completed" ? "Cooking complete." : step.title;
     $("#mode-badge").textContent = session.mode === "assistive" ? "Talk me through it" : "Keep an eye out";
+    $("#mode-switch").textContent = session.mode === "assistive" ? "Switch to quiet watching" : "Switch to talk me through it";
+    $("#mode-switch").disabled = session.status !== "active";
     const badge = $("#monitoring-badge");
     badge.classList.toggle("active", session.monitoring);
     badge.lastElementChild.textContent = session.monitoring ? "Guidance on" : "Guidance paused";
@@ -935,6 +952,8 @@
     $("#session-title").textContent = "Recipe unavailable";
     $("#session-recipe-name").textContent = "Saved cooking session";
     $("#mode-badge").textContent = session.mode === "assistive" ? "Talk me through it" : "Keep an eye out";
+    $("#mode-switch").textContent = session.mode === "assistive" ? "Switch to quiet watching" : "Switch to talk me through it";
+    $("#mode-switch").disabled = session.status !== "active";
     const badge = $("#monitoring-badge");
     badge.classList.remove("active");
     badge.lastElementChild.textContent = "Guidance unavailable";
@@ -976,7 +995,7 @@
     const pill = $("#confidence-pill");
     host.replaceChildren();
     if (!observation) {
-      $("#observation-caption").textContent = state.camera ? "Waiting for the first look" : "No camera observations yet";
+      $("#observation-caption").textContent = state.camera ? "Waiting for the first look" : "Nothing yet";
       pill.hidden = true;
       const empty = document.createElement("p");
       empty.textContent = "Camera observations will appear here. They’re a helpful cue, never a food-safety check.";
@@ -1141,6 +1160,20 @@
     else $("#observation-panel").removeAttribute("aria-busy");
   }
 
+  // One still for the voice companion's look_at_camera tool; null when the camera is off, guidance
+  // is paused, the tab is hidden or the video is not ready. The server rechecks guidance itself.
+  function captureLookFrame() {
+    const video = $("#camera-video");
+    if (!state.session || !state.camera || !state.session.monitoring || document.visibilityState !== "visible") return null;
+    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) return null;
+    const scale = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+    canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+    canvas.getContext("2d", { alpha: false }).drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.75);
+  }
+
   async function captureAndAnalyze(manual) {
     if (state.settingsView || !state.session || !state.recipe || !state.camera || !state.session.monitoring || document.visibilityState !== "visible" || state.observationInFlight) return;
     const video = $("#camera-video");
@@ -1168,7 +1201,7 @@
     $("#analyze-now").disabled = true;
     $("#camera-caption").textContent = "Analyzing";
     setAnalysisPending(true);
-    setCameraMessage("Analyzing… This first look can take a little longer while the local model wakes up.");
+    setCameraMessage("Analyzing…");
     try {
       const session = await post(`/api/sessions/${sessionId}/observations`, { image, revision }, { signal: controller.signal });
       if (isCurrentObservation() && session.revision >= state.session.revision) {
@@ -1240,11 +1273,12 @@
   function announceTimer() {
     $("#timer-status").textContent = "Timer finished";
     showToast("Timer finished.");
-    if (state.session?.mode === "monitoring" || state.session?.mode === "assistive") speak("Your timer is finished.");
+    speak("Your timer is finished.");  // every mode: timers are always announced
   }
 
   function speak(message) {
     if (state.companion?.running) return;
+    if (message) document.dispatchEvent(new CustomEvent("sous:spoken", { detail: { text: message } }));
     if (!message || !window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
     if (state.recognition && state.listening) {
       state.restartRecognition = true;
@@ -1304,10 +1338,6 @@
     const list = $("#voice-transcript");
     list.replaceChildren();
     if (!entries.length) {
-      const empty = document.createElement("li");
-      empty.className = "voice-transcript-empty";
-      empty.textContent = "Your conversation appears here while voice is on, then clears when you stop.";
-      list.append(empty);
       return;
     }
     entries.forEach((entry) => {
@@ -1346,7 +1376,7 @@
     }
   }
 
-  function stopVoiceCompanion(message = "Voice is off. Camera guidance and manual controls work independently.") {
+  function stopVoiceCompanion(message = "Voice is off.") {
     state.companion?.stop(message);
   }
 
@@ -1356,6 +1386,7 @@
       onTranscript: renderCompanionTranscript,
       onClear: () => renderCompanionTranscript([]),
       onActive: setCompanionActive,
+      onFrameRequest: captureLookFrame,
     });
     $("#companion-toggle").addEventListener("click", () => {
       if (state.companion.running) {
@@ -1666,6 +1697,13 @@
       updateCaptureLoop();
     });
     window.addEventListener("pagehide", cleanupSession, { once: true });
+    $("#mode-switch").addEventListener("click", () => {
+      if (!state.session) return;
+      runAction("mode", { mode: state.session.mode === "assistive" ? "monitoring" : "assistive" }).catch(() => {});
+    });
+    document.addEventListener("sous:speak", (event) => {
+      if (state.session?.status === "active" && event.detail?.text) speak(event.detail.text);
+    });
   }
 
   bindEvents();

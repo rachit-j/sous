@@ -45,3 +45,27 @@ Run the localhost WebSocket integration with `SOUS_VOICE_SOCKET_TESTS=1 .venv/bi
 - [Flask-Sock servers](https://flask-sock.readthedocs.io/en/latest/web_servers.html)
 
 See [Settings](settings.md), [API](api.md), [plan](../PLAN.md), [status](../STATUS.md).
+
+
+## Guidance modes
+
+V3 ([F3](v3.md#f3-mixed-initiative-modes)). Every context update carries the cook's guidance mode. In *keep an eye out* (monitoring) mode, step changes are not narrated; timers, named timers, camera alerts and mode changes still are. In *talk me through it* (assistive) mode, each new step is introduced. Modes never let voice change cooking state.
+
+
+## Camera look
+
+V3 ([F5](v3.md#f5-voice-can-look-at-the-camera)). Nova 2 Sonic takes speech only, so the companion "sees" through a second read-only tool, `look_at_camera` (optional `question`, ≤300 characters).
+
+1. Sonic calls the tool. The request thread checks the session is active and guidance is on (otherwise it answers that it could not look), and applies limits: at most 8 looks per stream, 4 s apart, one at a time.
+2. The server sends `{"type": "frame_request", "id"}` on this socket. Only this cook's browser answers, with `{"type": "frame", "id", "image": "data:image/jpeg;base64,…"}` from the camera that is already on, or `{"type": "frame", "id", "error": "camera_off"}`. Frames are limited to 1 MiB of JPEG (the socket's message limit is raised to fit). Late or mismatched frames are ignored, and a frame that does not arrive within 6 s counts as camera off.
+3. A worker thread runs one Bedrock Converse vision call with the session's model and the shared connection. It has its own short "eyes" prompt with the current step and its visual cue, so audio keeps flowing meanwhile. Timeout is 40 s.
+4. Sonic receives `{look, taken: "just now", note}` or `{error}` and answers aloud. The persona says to describe only that result as something seen just now, that it may be wrong, and that it can never confirm doneness or food safety.
+
+Frames and descriptions are never stored or logged. Looks never change steps, confirmations, observations or alerts; automatic progression stays with the monitoring loop. A vault lock, settings change, logout or session end stops the stream as before, and any look in flight is discarded.
+
+
+## Voice recipe creation
+
+V3 ([F6](v3.md#f6-create-recipes-by-voice)). Recipes → **Create by voice** opens WebSocket `/api/voice/recipe`; no cooking session is needed. It has the same origin check before upgrade, login, first-message CSRF, shared-vault lease, region check, rate limits, one-stream-per-instance rule and stop conditions as the cooking socket, and it also stops when the cook leaves Recipes.
+
+Sonic gets a recipe-planning persona and a single tool, `draft_recipe` (`dish` required; optional `ingredients`, `pantry`, `equipment`, `servings`, `time_budget_minutes`; servings default to 2 and the time budget to 30 minutes). A worker thread runs the existing AI recipe maker: the same `validate_request`, shared model, per-account rate limit and output parser as `POST /api/recipes/generate`. Validation errors are returned before any AWS call. A valid draft goes to the browser as `{"type": "recipe_draft", "recipe", "warnings"}` and fills the editor. Sonic receives only the name and step titles, plus a note that it cannot save. Voice never saves, publishes or starts cooking; saving stays an explicit button press. A vault change while drafting discards the draft.

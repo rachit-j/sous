@@ -8,7 +8,10 @@
   const MAX_TRANSCRIPT_CHARS = 6000;
 
   class VoiceCompanion {
-    constructor({ onStatus, onTranscript, onClear, onActive }) {
+    constructor({ onStatus, onTranscript, onClear, onActive, onFrameRequest, onDraft, socketPath }) {
+      this.onFrameRequest = onFrameRequest;  // () => JPEG data URL or null (camera off/not ready)
+      this.onDraft = onDraft;  // (recipe, warnings) for voice recipe creation; never saves
+      this.socketPath = socketPath || ((sessionId) => `/api/sessions/${encodeURIComponent(sessionId)}/voice`);
       this.onStatus = onStatus;
       this.onTranscript = onTranscript;
       this.onClear = onClear;
@@ -40,7 +43,7 @@
         return;
       }
       if (!sessionId || !navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode || !window.WebSocket) {
-        this.setStatus("This browser cannot start the voice companion. Text and cooking controls are still available.", "error");
+        this.setStatus("Voice isn’t supported in this browser.", "error");
         return;
       }
       const generation = ++this.generation;
@@ -91,7 +94,7 @@
     connectSocket(sessionId, csrfToken, generation) {
       return new Promise((resolve, reject) => {
         const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-        const socket = new WebSocket(`${scheme}//${location.host}/api/sessions/${encodeURIComponent(sessionId)}/voice`);
+        const socket = new WebSocket(`${scheme}//${location.host}${this.socketPath(sessionId)}`);
         this.socket = socket;
         let settled = false;
         const timer = setTimeout(() => {
@@ -144,18 +147,28 @@
       if (!message || typeof message.type !== "string") return;
       if (message.type === "ready") {
         this.ready = true;
-        this.setStatus("Listening. Ask about this recipe, step, or latest camera observation.", "listening");
+        this.setStatus("Listening.", "listening");
       } else if (message.type === "audio" && typeof message.audio === "string") {
         this.playAudio(message.audio);
       } else if (message.type === "transcript" && (message.role === "user" || message.role === "assistant") && typeof message.text === "string") {
         this.updateTranscript(message.role, message.text, message.final === true);
         if (message.role === "assistant") {
-          this.setStatus("Sous is replying. Interrupt any time by talking.", "speaking");
+          this.setStatus("Sous is speaking.", "speaking");
           this.armSpeakingTimeout();
         } else this.setStatus("Listening…", "listening");
+      } else if (message.type === "recipe_draft" && message.recipe && typeof message.recipe === "object") {
+        this.onDraft?.(message.recipe, Array.isArray(message.warnings) ? message.warnings : []);
+      } else if (message.type === "frame_request" && Number.isInteger(message.id)) {
+        // look_at_camera (docs/v3.md F5): one still from the camera that is already on; never the
+        // microphone stream, and nothing is kept here.
+        let image = null;
+        try { image = this.onFrameRequest ? this.onFrameRequest() : null; } catch { image = null; }
+        const reply = image ? { type: "frame", id: message.id, image } : { type: "frame", id: message.id, error: "camera_off" };
+        if (image) this.setStatus("Sous is taking a look…", "speaking");
+        try { this.socket?.send(JSON.stringify(reply)); } catch { /* socket closing */ }
       } else if (message.type === "interrupted") {
         this.flushPlayback();
-        this.setStatus("Listening. Ask another question or interrupt at any time.", "listening");
+        this.setStatus("Listening.", "listening");
       } else if (message.type === "stopped") {
         const reason = message.reason === "locked" ? "AWS settings were locked. Voice has stopped." : "Voice session ended. Start it again when you’re ready.";
         this.stop(reason, true);
@@ -213,12 +226,12 @@
           if (!this.playbackSources.size && this.active) {
             clearTimeout(this.speakingTimer);
             this.speakingTimer = null;
-            this.setStatus("Listening. Ask another question or interrupt at any time.", "listening");
+            this.setStatus("Listening.", "listening");
           }
         };
         source.start(start);
         this.playbackCursor = start + seconds;
-        this.setStatus("Speaking. Interrupt any time by talking.", "speaking");
+        this.setStatus("Sous is speaking.", "speaking");
         clearTimeout(this.speakingTimer);
         this.speakingTimer = null;
       } catch { /* malformed audio frames are ignored */ }
@@ -246,7 +259,7 @@
       this.speakingTimer = setTimeout(() => {
         this.speakingTimer = null;
         if (this.active && !this.playbackSources.size) {
-          this.setStatus("Listening. Ask another question or interrupt at any time.", "listening");
+          this.setStatus("Listening.", "listening");
         }
       }, 15000);
     }

@@ -131,3 +131,15 @@ Classes and attributes created by app.js that the stylesheet relies on:
 The voice panel has explicit Start/Stop, a status region and bounded temporary conversation text. It explains AWS audio sharing and keeps text/manual controls available. Settings selects the speaking voice independently of the camera model. No microphone starts automatically; Settings, hidden tabs, session end and lock close it. Listening/speaking states use the existing green/blue accents without required motion. See [voice lifecycle](voice.md).
 
 The WebKit suite ([tests/test_browser.py](../tests/test_browser.py)) captures setup, cooking and completion at desktop/mobile sizes under `/private/tmp/sous-webkit-artifacts`, plus `cooking-desktop-viewport.png`. It resets scroll instantly before captures and checks step-column alignment at page top. It asserts there is no horizontal overflow at 1280px and 390px, and that the correct-step form is fully visible and unclipped at both widths. Results are recorded in [Validation evidence](validation.md).
+
+
+## Kitchen view
+
+V3 F1 ([V3](v3.md#f1-kitchen-view)). During a cook the session opens in **Kitchen view** by default; the session bar toggles it (saved in browser `localStorage` as a layout preference only). `static/kitchen.js` moves the existing panels into two independently stacked columns, keeping their IDs and listeners, and puts them back for the standard view. Each column stacks on its own, so a tall step card never leaves gaps under the camera.
+
+- Landscape (≥960px): the left column (~63%) holds the camera (up to 62vh), then observations, checklist and recipe. The right column holds the step card, timer, voice conversation and session notes.
+- Narrow screens: one column in the order camera, step, voice, timer, then the rest.
+- Step card: the primary action (Next / Finish) spans the card, with Back and Correct below it, so the buttons never overflow.
+- The camera shows a distance-readable overlay (`aria-hidden`; the full information stays in the accessible panels): step number and title, the running timer, a short monitoring status (for example "Watching" or "Checking…"), and a temporary caption of what Sous says aloud through browser speech.
+- The newest transcript line is larger. Controls are at least 48–52px tall.
+- A screen Wake Lock is requested while the cooking view is visible and released when it is hidden, the cook ends or the user signs out. Full screen is an optional button where the browser supports it.

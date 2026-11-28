@@ -113,13 +113,12 @@
     const selectedBedrockModel = Boolean(bedrock.model || (settings?.defaults?.provider === "bedrock" && settings.defaults.model));
     state.generationReady = vault.locked === false && bedrock.has_credentials === true && selectedBedrockModel;
     const note = $("#generator-connection");
-    note.textContent = state.generationReady
-      ? `Ready to use your AWS Bedrock connection${bedrock.model ? ` · ${bedrock.model}` : ""}. The generated recipe stays a private draft until you save it.`
-      : "Add your own AWS Bedrock connection, unlock its vault, and select a model in Settings before generating recipes.";
+    note.textContent = state.generationReady ? "" : "Recipe generation isn’t available right now. An administrator can set it up in Settings.";
+    note.hidden = state.generationReady;
     $("#generator-form button[type=submit]").disabled = !state.generationReady;
   }
   async function generateRecipe(event) {
-    event.preventDefault(); status("#generator-error", "Generating a draft with your saved AWS connection…");
+    event.preventDefault(); status("#generator-error", "Generating…");
     const profile = state.profile || {};
     const payload = { dish: $("#generate-dish").value.trim(), ingredients: lines($("#generate-ingredients").value), pantry: lines($("#generate-pantry").value), equipment: lines($("#generate-equipment").value), servings: Number($("#generate-servings").value), time_budget_minutes: Number($("#generate-time").value) };
     $("#generator-form button[type=submit]").disabled = true;
@@ -304,16 +303,22 @@
     }
     const labels = { paused: "Guidance is paused.", camera_off: "Camera is off; no current view is available.", pending: "Checking a camera snapshot…", recent: "Recent camera check.", stale: "The last camera check is getting old.", error: "The last camera check failed. Manual controls are ready.", obscured: "The camera view may be blocked.", unknown: "No recent camera check." };
     const at = health.last_success_at || session.latest_observation?.created_at;
-    node.textContent = `${labels[key] || labels.unknown}${at ? ` Last successful look: ${new Date(at * 1000).toLocaleTimeString()}.` : ""} Camera snapshots are intermittent; they cannot confirm food safety or detect every emergency.`;
+    node.textContent = `${labels[key] || labels.unknown}${at ? ` Last look ${new Date(at * 1000).toLocaleTimeString()}.` : ""}`;
     node.dataset.state = key || "unknown";
   }
+  const spokenAlerts = new Set();
   function renderAlerts(alerts) {
     const host = $("#advisory-alerts"); host.replaceChildren();
     for (const alert of alerts.filter((item) => !item.acknowledged_at)) {
+      if (!spokenAlerts.has(alert.id)) {  // advisory concerns are spoken once in every guidance mode
+        spokenAlerts.add(alert.id);
+        const lead = alert.category === "possible_emergency" ? "Possible emergency. Please check the scene now." : "Possible hazard. Please check.";
+        document.dispatchEvent(new CustomEvent("sous:speak", { detail: { text: `${lead} ${alert.title || ""}`.trim() } }));
+      }
       const article = document.createElement("article"); article.className = `advisory-alert ${alert.category === "possible_emergency" ? "urgent" : "caution"}`;
       article.append(text("strong", alert.category === "possible_emergency" ? "Possible emergency — check the scene now" : "Possible hazard — please check"));
       article.append(text("h3", alert.title || "Camera observation"), text("p", alert.evidence || "The camera model flagged something to review."));
-      article.append(text("p", "This is an uncertain camera observation. Stay with the food and use your own judgment; Sous cannot contact emergency services."));
+      article.append(text("p", "Please check for yourself."));
       article.append(button("Acknowledge alert", `ack-alert:${alert.id}`)); host.append(article);
     }
   }
@@ -329,7 +334,52 @@
     if (name === "cancel-timer") return timerAction("cancel", id);
     if (name === "ack-alert") return acknowledgeAlert(id);
   }
+  // Voice recipe creation (docs/v3.md F6). Uses /api/voice/recipe; a draft only fills the editor.
+  let recipeVoice = null;
+  function renderRecipeVoiceTranscript(entries) {
+    const list = $("#recipe-voice-transcript"); list.replaceChildren();
+    entries.forEach((entry) => {
+      const row = document.createElement("li"); row.className = `voice-line ${entry.role}`;
+      row.append(text("strong", entry.role === "user" ? "You" : "Sous"), text("span", entry.text)); list.append(row);
+    });
+    list.scrollTop = list.scrollHeight;
+  }
+  function setRecipeVoiceActive(active) {
+    const toggle = $("#recipe-voice-toggle"); toggle.setAttribute("aria-pressed", String(active));
+    toggle.textContent = active ? "Stop voice" : "Create by voice";
+    if (active) $("#recipe-voice-panel").hidden = false;
+  }
+  function stopRecipeVoice(message = "Voice is off.") { if (recipeVoice?.running) recipeVoice.stop(message); }
+  function recipeVoiceCompanion() {
+    if (recipeVoice || !window.SousVoiceCompanion) return recipeVoice;
+    recipeVoice = new window.SousVoiceCompanion({
+      socketPath: () => "/api/voice/recipe",
+      onStatus: (message, kind) => { const node = $("#recipe-voice-status"); node.textContent = message; node.dataset.state = kind || "off"; },
+      onTranscript: renderRecipeVoiceTranscript,
+      onClear: () => renderRecipeVoiceTranscript([]),
+      onActive: setRecipeVoiceActive,
+      onDraft: (recipe, warnings) => {
+        const draft = { ...recipe }; delete draft.id; delete draft.scope;
+        fillEditor(draft); $("#edit-global").checked = false; renderWarnings(warnings); state.draftWarnings = warnings;
+        $("#recipe-voice-panel").hidden = false;
+        status("#recipe-form-error", "Draft ready. Review it, then save.");
+      },
+    });
+    return recipeVoice;
+  }
+  async function toggleRecipeVoice() {
+    const companion = recipeVoiceCompanion();
+    if (!companion) return;
+    if (companion.running) { stopRecipeVoice(); return; }
+    $("#recipe-voice-panel").hidden = false;
+    let metadata;
+    try { metadata = (await request("/api/settings")).voice; } catch (error) { status("#library-status", error.message, true); return; }
+    companion.start("recipe", $("meta[name='csrf-token']").content, metadata);
+  }
+
   function bind() {
+    $("#recipe-voice-toggle").addEventListener("click", toggleRecipeVoice);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState !== "visible") stopRecipeVoice("Voice stopped because this tab is hidden."); });
     $("#recipe-search").addEventListener("input", renderRecipes);
     $("#new-recipe-button").addEventListener("click", () => fillEditor());
     $("#open-generator").addEventListener("click", async () => { $("#generator-panel").hidden = false; $("#recipe-editor").hidden = true; updateGenerationAccess(); if (!state.profile) await loadProfile(); $("#generator-panel").scrollIntoView({ block: "start", behavior: "smooth" }); $("#generate-dish").focus({ preventScroll: true }); });
@@ -351,7 +401,7 @@
     $("#scale-recipe").addEventListener("click", () => { const servings = Number($("#edit-servings").value); const id = $("#edit-recipe-id").value; if (!id || !Number.isInteger(servings) || servings < 1 || servings > 24) return; scaleDraft(id, servings); });
     document.addEventListener("sous:ready", (event) => { state.active = true; state.user = event.detail.user; window.sousSampleInterval = event.detail.sampleInterval || 10; updateGenerationAccess(event.detail.settings); loadProfile(); loadUsers(); });
     document.addEventListener("sous:account-settings", (event) => { window.sousSampleInterval = event.detail.settings?.sample_interval || 10; updateGenerationAccess(event.detail.settings); });
-    document.addEventListener("sous:view", (event) => { if (event.detail.view === "recipes") loadRecipes(); if (event.detail.view === "history") loadHistory(); if (event.detail.view === "settings") loadProfile(); });
+    document.addEventListener("sous:view", (event) => { if (event.detail.view !== "recipes") stopRecipeVoice("Voice stopped because you left Recipes."); if (event.detail.view === "recipes") loadRecipes(); if (event.detail.view === "history") loadHistory(); if (event.detail.view === "settings") loadProfile(); });
     document.addEventListener("sous:session", (event) => {
       const session = event.detail.session;
       if (!session?.id) {
@@ -368,6 +418,7 @@
     });
     document.addEventListener("sous:users-changed", loadUsers);
     document.addEventListener("sous:unauthorized", () => {
+      stopRecipeVoice("Voice stopped because you signed out."); $("#recipe-voice-transcript").replaceChildren();
       state.active = false; state.epoch += 1; state.sessionEpoch += 1; state.timers = []; state.notifiedTimerIds.clear(); state.timerNotices = []; clearTimeout(state.timerToastTimer); state.timerToastTimer = null;
       state.user = null; state.recipes = []; state.session = null; state.profile = null; state.accountSettings = null; state.generationReady = false; state.currentHistoryId = null; state.draftWarnings = [];
       state.requests.forEach((controller) => controller.abort());

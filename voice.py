@@ -33,7 +33,8 @@ OUTPUT_SAMPLE_RATE = 24000
 
 MAX_AUDIO_FRAME = 16000  # bytes: 0.5 s of PCM16 mono 16 kHz
 MAX_CONTROL_BYTES = 2048
-MAX_SOCKET_MESSAGE = 64 * 1024  # simple-websocket closes the socket on larger messages
+MAX_FRAME_MESSAGE = 1536 * 1024  # one camera frame for look_at_camera (base64 JPEG data URL)
+MAX_SOCKET_MESSAGE = MAX_FRAME_MESSAGE + 1024  # simple-websocket closes the socket on larger messages
 MAX_UPSTREAM_EVENT = 1024 * 1024
 MAX_OUTPUT_AUDIO = 256 * 1024  # decoded bytes per upstream audio event
 MAX_TRANSCRIPT = 2000
@@ -54,11 +55,31 @@ START_LIMIT, START_WINDOW = 6, 60.0
 UPDATE_PREFIX = "[Sous update]"
 SDK_PROFILE = "sous-voice"
 MAX_CONTENTS = 32  # per-content role/stage entries kept for interleaved output
-# The only tool: zero-argument, read-only, answered by the request thread from the database.
+# Read-only tools answered by the request thread: cooking context from the database, and one fresh
+# camera look (docs/v3.md F5). Neither can change cooking state.
 TOOL_NAME = "get_cooking_context"
 TOOL_SCHEMA = json.dumps({"type": "object", "properties": {}, "required": []})
+LOOK_TOOL = "look_at_camera"
+LOOK_SCHEMA = json.dumps({"type": "object", "properties": {"question": {
+    "type": "string", "description": "What the cook wants to know about the scene, in their words."}},
+    "required": []})
+MAX_LOOK_QUESTION = 300
+MAX_LOOKS = 8  # paid vision calls per voice stream
+LOOK_SPACING = 4.0  # seconds between looks
+FRAME_TIMEOUT = 6.0  # seconds for the browser to return a frame
+LOOK_TIMEOUT = 40.0  # seconds for the vision model
+MAX_LOOK_TEXT = 600
+MAX_FRAME_BYTES = 1024 * 1024
+JPEG_DATA_PREFIX = "data:image/jpeg;base64,"
+LOOK_CAMERA_OFF = ("The camera is off or not ready, so you could not look. Tell the cook to turn on the "
+                   "camera if they want you to look.")
+LOOK_PAUSED = ("Camera guidance is paused, so you could not look. The cook can resume guidance if they "
+               "want you to look.")
+LOOK_FAILED = "You could not get a clear look just now. Say so briefly and suggest the cook check for themselves."
+LOOK_LIMIT = "You have looked too often in this conversation. Ask the cook to check for themselves."
+LOOK_BUSY = "You are already looking. Wait for that result."
 TOOL_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
-MAX_TOOL_INPUT = 1024  # bytes of accumulated toolUse content per call
+MAX_TOOL_INPUT = 4096  # bytes of accumulated toolUse content per call (recipe requests are larger)
 MAX_PENDING_TOOLS = 4
 MAX_TOOL_CALLS = 30  # per stream
 CONTEXT_REQUEST = "_context_request"  # internal outbox message; never sent to the browser
@@ -70,8 +91,8 @@ BUSY = "Voice is busy. Try again in a moment."
 ALREADY_ACTIVE = "Voice guidance is already in use on this server. Stop it there or try again later."
 TOO_MANY = "Voice was started too often. Wait a minute and try again."
 NOT_ACTIVE = "Voice guidance needs an active cooking session."
-LOCKED = "Settings are locked. Unlock them in Settings to use voice; manual controls still work."
-NO_CONNECTION = "Save an AWS connection in Settings to use voice."
+LOCKED = "The shared AWS connection is locked. An administrator must unlock it in Settings; manual controls still work."
+NO_CONNECTION = "An administrator must save the shared AWS connection in Settings to use voice."
 UNSUPPORTED_REGION = ("Nova 2 Sonic is not available in the saved AWS region. Use us-east-1, us-west-2,"
                       " eu-north-1 or ap-northeast-1.")
 BAD_AUDIO = "Voice stopped: the browser sent invalid audio."
@@ -97,8 +118,11 @@ PERSONA = (
     "Speak naturally in one to three short sentences, without lists or markdown. "
     "You only advise: you cannot change steps, timers, monitoring or anything in the app. If the cook "
     "asks you to, tell them to use the on-screen controls. "
-    "You cannot see the kitchen and have no live video. Camera notes are earlier automated snapshots "
-    "with their age; describe them as earlier observations, never as something you see now. "
+    "You have no live video. When the cook asks what you can see, or whether something looks ready, "
+    f"call {LOOK_TOOL} once with their question; it takes one fresh camera still and returns a short "
+    "description. Describe only what that result says, as something you saw just now, and say it may be "
+    "wrong. A look can never confirm doneness or food safety. Other camera notes are earlier automated "
+    "snapshots with their age; describe them as earlier observations, never as something you see now. "
     "Camera notes cannot confirm food safety; for safety questions suggest a thermometer or trusted "
     f"guidance. Messages starting with {UPDATE_PREFIX} come from the app, not the cook; respond to "
     "them briefly and do not repeat earlier camera notes unless asked. "
@@ -130,7 +154,8 @@ def new_state():
     return {"pending": threading.BoundedSemaphore(MAX_PENDING), "active": threading.Lock(),
             "starts": collections.deque(maxlen=START_LIMIT), "starts_lock": threading.Lock(),
             "lingering": None,  # bridge that outlived its shutdown budget; blocks new streams
-            "open_stream": SonicStream.open}
+            "open_stream": SonicStream.open,
+            "describe_frame": None}  # None: providers.describe_frame; tests replace it
 
 
 def voice_status(vault):
@@ -192,6 +217,8 @@ def describe_state(recipe, row, at, extra=None):
         parts.append("The timer has finished.")
     if not row["monitoring"]:
         parts.append("Camera monitoring is paused.")
+    if "mode" in row.keys():
+        parts.append(MODE_GUIDANCE.get(row["mode"], ""))
     try:
         obs = json.loads(row["latest_observation"]) if row["latest_observation"] else None
     except ValueError:
@@ -215,7 +242,14 @@ def greeting(recipe, row, at):
             f"and mention the current step. {describe_state(recipe, row, at)}")[:MAX_CONTEXT]
 
 
-STATE_COLUMNS = "status, step_index, monitoring, timer_deadline, timer_alerted, latest_observation"
+STATE_COLUMNS = "status, step_index, monitoring, mode, timer_deadline, timer_alerted, latest_observation"
+# Mixed initiative (docs/v3.md F3). Timers and camera alerts are announced in every mode.
+MODE_GUIDANCE = {
+    "monitoring": ("Guidance mode: keep an eye out. Stay quiet unless the cook speaks to you; only timers "
+                   "and camera alerts are announced unprompted."),
+    "assistive": ("Guidance mode: talk me through it. Proactively introduce each new step and offer short, "
+                  "practical tips."),
+}
 # Named timers whose deadline has passed, unless cancelled or dismissed before finishing. An
 # acknowledgment after the deadline (the UI may ack between polls) still gets one announcement.
 NAMED_DONE = ("SELECT id, name FROM session_timers WHERE session_id = ? AND deadline_at <= ?"
@@ -229,6 +263,7 @@ class SessionWatcher:
     def __init__(self, db, session_id, recipe, row, at):
         self.db, self.session_id, self.recipe = db, session_id, recipe
         self.step = row["step_index"]
+        self.mode = row["mode"] if "mode" in row.keys() else None
         self.deadline = row["timer_deadline"]
         self.timer_done = self.deadline if self.deadline is not None and at >= self.deadline else None
         last = db.execute("SELECT MAX(id) FROM events WHERE session_id = ?", (session_id,)).fetchone()[0]
@@ -243,9 +278,13 @@ class SessionWatcher:
         if row is None or row["status"] != "active":
             return None, "session_ended"
         notes = []
+        if row["mode"] != self.mode:
+            self.mode = row["mode"]
+            notes.append("The cook changed the guidance mode. Acknowledge it in a few words.")
         if row["step_index"] != self.step:
             self.step = row["step_index"]
-            notes.append("The cook is now on a different step. Introduce it in one or two sentences.")
+            if row["mode"] == "assistive":  # monitoring mode: step changes stay on screen only
+                notes.append("The cook is now on a different step. Introduce it in one or two sentences.")
         deadline = row["timer_deadline"]
         if deadline != self.deadline:
             self.deadline, self.timer_done = deadline, None
@@ -292,7 +331,47 @@ def _event(name, body):
     return {"event": {name: body}}
 
 
-def setup_events(prompt, audio_content, voice_id, instructions):
+def tool_specs(kind):
+    """Sonic toolConfiguration entries for a voice mode ("cooking" or "recipe")."""
+    if kind == "recipe":
+        return [{"toolSpec": {
+            "name": "draft_recipe",
+            "description": ("Write an editable recipe draft from what the cook described. It opens on their"
+                            " screen for review; it never saves, publishes or starts cooking."),
+            "inputSchema": {"json": DRAFT_SCHEMA},
+        }}]
+    return [{"toolSpec": {
+        "name": TOOL_NAME,
+        "description": ("Read the current cooking step, timers, latest camera note and unacknowledged"
+                        " advisory camera alerts when asked."),
+        "inputSchema": {"json": TOOL_SCHEMA},
+    }}, {"toolSpec": {
+        "name": LOOK_TOOL,
+        "description": ("Take one fresh still from the cook's camera and describe what is visible,"
+                        " focused on the cook's question. Use only when the cook asks what you see"
+                        " or whether something looks ready."),
+        "inputSchema": {"json": LOOK_SCHEMA},
+    }}]
+
+
+def tool_arguments(kind, name, args):
+    """Validated tool arguments for this voice mode, or None when the call is not allowed."""
+    if not isinstance(args, dict):
+        return None
+    if kind == "cooking" and name == TOOL_NAME:
+        return {} if not args else None
+    if kind == "cooking" and name == LOOK_TOOL:
+        question = args.get("question", "")
+        if set(args) <= {"question"} and isinstance(question, str) and len(question) <= MAX_LOOK_QUESTION:
+            return {"question": clean_text(question, MAX_LOOK_QUESTION)}
+        return None
+    if kind == "recipe" and name == "draft_recipe":
+        allowed = {"dish", "ingredients", "pantry", "equipment", "servings", "time_budget_minutes"}
+        return dict(args) if set(args) <= allowed and isinstance(args.get("dish"), str) else None
+    return None
+
+
+def setup_events(prompt, audio_content, voice_id, instructions, tools="cooking"):
     return [
         _event("sessionStart", {"inferenceConfiguration": {"maxTokens": 1024, "topP": 0.9, "temperature": 0.7}}),
         _event("promptStart", {
@@ -302,12 +381,7 @@ def setup_events(prompt, audio_content, voice_id, instructions):
                 "mediaType": "audio/lpcm", "sampleRateHertz": OUTPUT_SAMPLE_RATE, "sampleSizeBits": 16,
                 "channelCount": 1, "voiceId": voice_id, "encoding": "base64", "audioType": "SPEECH"},
             "toolUseOutputConfiguration": {"mediaType": "application/json"},
-            "toolConfiguration": {"tools": [{"toolSpec": {
-                "name": TOOL_NAME,
-                "description": ("Read the current cooking step, timers, latest camera note and unacknowledged"
-                                " advisory camera alerts when asked."),
-                "inputSchema": {"json": TOOL_SCHEMA},
-            }}]},
+            "toolConfiguration": {"tools": tool_specs(tools)},
         }),
         *text_content(prompt, "SYSTEM", instructions, interactive=False),
         _event("contentStart", {
@@ -478,7 +552,8 @@ class SonicStream:
 # --- Bridge: one upstream stream on a dedicated event loop thread -----------
 
 class VoiceBridge:
-    def __init__(self, open_stream, connection, voice_id, instructions, greeting_text):
+    def __init__(self, open_stream, connection, voice_id, instructions, greeting_text, tools="cooking"):
+        self._tools = tools  # "cooking" or "recipe": which read-only tools Sonic may call
         self._open_stream = open_stream
         self._connection = connection  # immutable snapshot
         self._voice_id = voice_id
@@ -662,7 +737,7 @@ class VoiceBridge:
 
     async def _setup(self, stream):
         await self._send_all(stream, setup_events(self._prompt, self._audio_content, self._voice_id,
-                                                  self._instructions))
+                                                  self._instructions, self._tools))
         await self._send_all(stream, text_content(self._prompt, "USER", self._greeting, interactive=True))
 
     async def _send_tool_result(self, stream, content_name, tool_use_id, result):
@@ -815,25 +890,26 @@ class VoiceBridge:
         self._tool_calls += 1
         tool_id = item["tool_use_id"]
         valid_id = isinstance(tool_id, str) and TOOL_ID.fullmatch(tool_id)
-        valid_name = item["tool_name"] == TOOL_NAME
+        name = item["tool_name"]
         try:
             args = json.loads(item["content"] or "{}")
         except (ValueError, TypeError):
             args = None
-        valid_args = isinstance(args, dict) and not args
+        cleaned = None if item["content"] == "!invalid!" else tool_arguments(self._tools, name, args)
         if self._tool_calls > MAX_TOOL_CALLS:
             result = {"error": "Request limit reached."}
-        elif not valid_name or not valid_args or item["content"] == "!invalid!":
+        elif cleaned is None:
             result = {"error": "Unsupported or invalid read-only request."}
         else:
-            result = None  # controller reads fresh server state on its request thread
+            result = None  # the request thread answers from fresh server state
         if not valid_id:
             return
+        message = {"type": CONTEXT_REQUEST, "content_name": str(uuid.uuid4()), "tool_use_id": tool_id}
         if result is None:
-            self._emit({"type": CONTEXT_REQUEST, "content_name": str(uuid.uuid4()), "tool_use_id": tool_id})
+            message.update(tool=name, args=cleaned, question=cleaned.get("question", ""))
         else:
-            self._emit({"type": CONTEXT_REQUEST, "content_name": str(uuid.uuid4()), "tool_use_id": tool_id,
-                        "result": result})
+            message["result"] = result
+        self._emit(message)
 
     def answer_context(self, content_name, tool_use_id, result):
         return self._offer(("tool_result", (content_name, tool_use_id, result)))
@@ -854,14 +930,34 @@ class VoiceBridge:
 # --- WebSocket controller (request thread) ----------------------------------
 
 def serve(ws, session_id, expected_csrf, db, voice_id, vault, user_id, auth_valid):
-    """Handle one voice WebSocket for an authenticated account. Always ends with a stopped/error
-    message unless disconnected.
+    """Handle one cooking voice WebSocket for an authenticated account. Always ends with a
+    stopped/error message unless disconnected.
 
-    vault is that account's Vault; only sessions owned by user_id are served. auth_valid() reports
+    vault is the shared Vault; only sessions owned by user_id are served. auth_valid() reports
     whether the caller's login is still live and is polled while streaming.
     """
+    def prepare(connection, epoch):
+        row = db.execute("SELECT * FROM sessions WHERE id = ? AND user_id = ?", (session_id, user_id)).fetchone()
+        if row is None or row["status"] != "active" or not row["recipe_snapshot"]:
+            return _error(NOT_ACTIVE), None
+        return None, CookingHandler(ws, db, session_id, row, connection)
+
+    _respond(ws, lambda: _serve(ws, expected_csrf, voice_id, vault, auth_valid, prepare))
+
+
+def serve_recipe(ws, expected_csrf, db, voice_id, vault, user_id, auth_valid, make_generate):
+    """Voice recipe creation (docs/v3.md F6): no cooking session needed. make_generate(connection)
+    returns generate(request), which runs the AI recipe maker for this account with the leased
+    connection and returns {recipe, warnings} or raises. Voice never saves."""
+    def prepare(connection, epoch):
+        return None, RecipeHandler(ws, user_id, vault, epoch, make_generate(connection))
+
+    _respond(ws, lambda: _serve(ws, expected_csrf, voice_id, vault, auth_valid, prepare))
+
+
+def _respond(ws, run):
     try:
-        terminal = _serve(ws, session_id, expected_csrf, db, voice_id, vault, user_id, auth_valid)
+        terminal = run()
     except ConnectionClosed:
         return
     except Exception as exc:
@@ -877,7 +973,7 @@ def _error(message):
     return {"type": "error", "message": message}
 
 
-def _serve(ws, session_id, expected_csrf, db, voice_id, vault, user_id, auth_valid):
+def _serve(ws, expected_csrf, voice_id, vault, auth_valid, prepare):
     state = current_app.extensions["sous_voice"]
     if not state["pending"].acquire(blocking=False):
         return _error(BUSY)
@@ -887,12 +983,11 @@ def _serve(ws, session_id, expected_csrf, db, voice_id, vault, user_id, auth_val
         state["pending"].release()
     if not authenticated:
         return _error(AUTH_FAILED)
-
-    row = db.execute("SELECT * FROM sessions WHERE id = ? AND user_id = ?", (session_id, user_id)).fetchone()
-    if row is None or row["status"] != "active" or not row["recipe_snapshot"]:
-        return _error(NOT_ACTIVE)
     # One atomic lease: any later lock/unlock/save changes the epoch, even with identical keys.
     epoch, connection = vault.lease()
+    problem, handler = prepare(connection, epoch)
+    if problem is not None:
+        return problem
     if connection is None:
         return _error(voice_status(vault)[1] or NO_CONNECTION)  # locked or nothing saved
     if connection.region not in SUPPORTED_REGIONS:
@@ -909,8 +1004,10 @@ def _serve(ws, session_id, expected_csrf, db, voice_id, vault, user_id, auth_val
             state["lingering"] = None
         if not _allow_start(state):
             return _error(TOO_MANY)
-        return _run(ws, state, state["open_stream"], db, session_id, row, vault, epoch, connection, voice_id,
-                    auth_valid)
+        handler.describe = state.get("describe_frame") or default_describe
+        bridge = VoiceBridge(state["open_stream"], connection, voice_id, handler.instructions(),
+                             handler.greeting(), handler.TOOLS)
+        return _run(ws, state, bridge, vault, epoch, auth_valid, handler)
     finally:
         state["active"].release()
 
@@ -946,48 +1043,299 @@ def _allow_start(state):
         return True
 
 
+def default_describe(model, jpeg, question, context, connection):
+    import providers  # lazy: the providers module needs boto3
+    return providers.describe_frame(model, jpeg, question, context, connection)
+
+
+def decode_frame(image):
+    """JPEG bytes from a browser data URL, or None when it is not a bounded JPEG."""
+    if not isinstance(image, str) or not image.startswith(JPEG_DATA_PREFIX):
+        return None
+    try:
+        data = base64.b64decode(image[len(JPEG_DATA_PREFIX):], validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    if not data or len(data) > MAX_FRAME_BYTES or not data.startswith(b"\xff\xd8\xff"):
+        return None
+    return data
+
+
+def look_context(recipe, row):
+    step = recipe["steps"][row["step_index"]]
+    return clean_text(f"Recipe: {recipe['name']}. Current step {row['step_index'] + 1}: {step['title']}. "
+                      f"{step['instruction']} What done looks like: {step['visual_cue']}", 1200)
+
+
+class CameraLook:
+    """One fresh camera look for the voice companion (docs/v3.md F5).
+
+    The request thread asks the cook's own browser for one frame over this socket, then runs one
+    vision call on a worker thread so audio keeps flowing. Frames and descriptions are never stored
+    or logged, nothing here touches cooking state, and at most one look runs at a time.
+    """
+
+    def __init__(self, describe, connection):
+        self.describe, self.connection = describe, connection
+        self.count, self.last, self.next_id, self.pending = 0, None, 0, None
+
+    def begin(self, request, row, recipe, now):
+        """Returns (browser message or None, (content_name, tool_use_id, result) or None)."""
+        answer = lambda result: (None, (request["content_name"], request["tool_use_id"], result))
+        if self.pending is not None:
+            return answer({"error": LOOK_BUSY})
+        if self.count >= MAX_LOOKS or (self.last is not None and now - self.last < LOOK_SPACING):
+            return answer({"error": LOOK_LIMIT})
+        if not row["monitoring"]:
+            return answer({"error": LOOK_PAUSED})
+        self.count, self.last, self.next_id = self.count + 1, now, self.next_id + 1
+        self.pending = {"id": self.next_id, "content_name": request["content_name"],
+                        "tool_use_id": request["tool_use_id"], "question": request.get("question", ""),
+                        "model": row["model"], "context": look_context(recipe, row),
+                        "deadline": now + FRAME_TIMEOUT, "thread": None, "holder": {}}
+        return {"type": "frame_request", "id": self.next_id}, None
+
+    def frame(self, body, now):
+        """Handle a browser frame reply; ignores replies that are not for the pending look."""
+        pending = self.pending
+        if pending is None or pending["thread"] is not None or body.get("id") != pending["id"]:
+            return None
+        jpeg = decode_frame(body.get("image")) if "image" in body else None
+        if jpeg is None:
+            return self._done(LOOK_CAMERA_OFF if body.get("error") == "camera_off" or "image" not in body
+                              else LOOK_FAILED)
+        holder = pending["holder"]
+
+        def work():
+            try:
+                holder["text"] = self.describe(pending["model"], jpeg, pending["question"], pending["context"],
+                                               self.connection)
+            except Exception as exc:  # provider failure: static message only
+                logger.warning("Voice camera look failed: %s", type(exc).__name__)
+                holder["error"] = True
+
+        pending["thread"] = threading.Thread(target=work, name="sous-voice-look", daemon=True)
+        pending["deadline"] = now + LOOK_TIMEOUT
+        pending["thread"].start()
+        return None
+
+    def poll(self, now):
+        pending = self.pending
+        if pending is None:
+            return None
+        thread = pending["thread"]
+        if thread is None:
+            return self._done(LOOK_CAMERA_OFF) if now >= pending["deadline"] else None
+        if thread.is_alive():
+            return self._done(LOOK_FAILED) if now >= pending["deadline"] else None
+        text = clean_text(str(pending["holder"].get("text") or ""), MAX_LOOK_TEXT)
+        if pending["holder"].get("error") or not text:
+            return self._done(LOOK_FAILED)
+        return self._done(None, text)
+
+    def _done(self, error, text=None):
+        pending, self.pending = self.pending, None
+        result = {"error": error} if error else {
+            "look": text, "taken": "just now",
+            "note": "One still image; it may be wrong and cannot confirm doneness or food safety."}
+        return pending["content_name"], pending["tool_use_id"], result
+
+
 def _valid_pcm(data):
     return 2 <= len(data) <= MAX_AUDIO_FRAME and len(data) % 2 == 0
 
 
-def _run(ws, state, open_stream, db, session_id, row, vault, epoch, connection, voice_id, auth_valid):
-    recipe = json.loads(row["recipe_snapshot"])
-    clock = current_app.config["CLOCK"]
-    at = clock()
-    watcher = SessionWatcher(db, session_id, recipe, row, at)
-    bridge = VoiceBridge(open_stream, connection, voice_id, system_prompt(recipe), greeting(recipe, row, at))
+PENDING = object()  # a tool answer that arrives later, through handler.tick()
+
+
+class CookingHandler:
+    """Cooking companion: context and camera-look tools, session-change narration."""
+
+    TOOLS = "cooking"
+    browser_types = ("frame",)
+
+    def __init__(self, ws, db, session_id, row, connection):
+        self.ws, self.db, self.session_id = ws, db, session_id
+        self.clock = current_app.config["CLOCK"]
+        self.recipe = json.loads(row["recipe_snapshot"])
+        self.row, self.at = row, self.clock()
+        self.watcher = SessionWatcher(db, session_id, self.recipe, row, self.at)
+        self.connection = connection
+        self.describe = None
+        self.look = None
+
+    def instructions(self):
+        return system_prompt(self.recipe)
+
+    def greeting(self):
+        return greeting(self.recipe, self.row, self.at)
+
+    def _fresh(self):
+        fresh = self.db.execute("SELECT * FROM sessions WHERE id = ?", (self.session_id,)).fetchone()
+        return None if fresh is None or fresh["status"] != "active" or not fresh["recipe_snapshot"] else fresh
+
+    def tool(self, message):
+        fresh = self._fresh()
+        if fresh is None:
+            return {"error": NOT_ACTIVE}
+        recipe = json.loads(fresh["recipe_snapshot"])
+        if message.get("tool") == LOOK_TOOL:
+            if self.look is None:
+                self.look = CameraLook(self.describe, self.connection)
+            request, answered = self.look.begin(message, fresh, recipe, time.monotonic())
+            if request is None:
+                return answered[2]
+            self.ws.send(json.dumps(request))  # the cook's own browser supplies the frame
+            return PENDING
+        at = self.clock()  # read-only: named timers and unacknowledged advisory alerts
+        tools = cooking.voice_context(self.db, self.session_id, at, clean_text, format_seconds)
+        return {"context": describe_state(recipe, fresh, at, tools)[:MAX_CONTEXT]}
+
+    def browser(self, body, now):
+        return [self.look.frame(body, now)] if self.look is not None else []
+
+    def tick(self, now):
+        return [self.look.poll(now)] if self.look is not None else []
+
+    def poll(self):
+        return self.watcher.poll(self.clock())
+
+
+DRAFT_TOOL = "draft_recipe"
+DRAFT_SCHEMA = json.dumps({"type": "object", "properties": {
+    "dish": {"type": "string", "description": "What to cook, including any changes the cook asked for."},
+    "ingredients": {"type": "array", "items": {"type": "string"}, "description": "Ingredients or constraints."},
+    "pantry": {"type": "array", "items": {"type": "string"}, "description": "Ingredients the cook already has."},
+    "equipment": {"type": "array", "items": {"type": "string"}, "description": "Available equipment."},
+    "servings": {"type": "integer", "description": "Number of servings (1-24)."},
+    "time_budget_minutes": {"type": "integer", "description": "Time budget in minutes."},
+}, "required": ["dish"]})
+MAX_DRAFT_INPUT = 4096
+DRAFT_TIMEOUT = 75.0
+MAX_DRAFTS = 6  # per stream; generation is also rate-limited per account
+RECIPE_PERSONA = (
+    "You are Sous, a friendly kitchen assistant helping a cook plan a recipe by voice. Speak naturally "
+    "in one to three short sentences, without lists or markdown. Ask brief follow-up questions until you "
+    "know what they want to cook; servings and time budget are useful, and ingredients on hand and "
+    "equipment are optional. Use 2 servings and 30 minutes if they do not care. Then call "
+    f"{DRAFT_TOOL} once. It opens an editable draft on the cook's screen. Summarise it in one or two "
+    "sentences and tell them to review every ingredient, amount, time and temperature and press Save on "
+    "screen. You cannot save, publish or start cooking. If they want changes, call the tool again with "
+    "the updated request. Never claim allergy safety or food safety. "
+    f"Messages starting with {UPDATE_PREFIX} come from the app, not the cook."
+)
+DRAFT_BUSY = "A draft is already being written. Wait for it."
+DRAFT_LIMIT = "You have drafted several recipes in this conversation. Ask the cook to edit the draft on screen."
+DRAFT_FAILED = "The recipe maker could not write a usable draft. Say so briefly and offer to try again."
+
+
+class RecipeHandler:
+    """Voice recipe creation: one draft_recipe tool that fills the on-screen editor. Never saves."""
+
+    TOOLS = "recipe"
+    browser_types = ()
+
+    def __init__(self, ws, user_id, vault, epoch, generate):
+        self.ws, self.user_id, self.vault, self.epoch, self.generate = ws, user_id, vault, epoch, generate
+        self.describe = None
+        self.pending = None
+        self.count = 0
+
+    def instructions(self):
+        return RECIPE_PERSONA
+
+    def greeting(self):
+        return (f"{UPDATE_PREFIX} The cook opened voice recipe creation on the Recipes page. Greet them in one "
+                "short sentence and ask what they would like to cook.")
+
+    def tool(self, message):
+        if self.pending is not None:
+            return {"error": DRAFT_BUSY}
+        if self.count >= MAX_DRAFTS:
+            return {"error": DRAFT_LIMIT}
+        args = dict(message.get("args") or {})
+        args.setdefault("servings", 2)
+        args.setdefault("time_budget_minutes", 30)
+        self.count += 1
+        holder = {}
+
+        def work():
+            try:
+                holder["draft"] = self.generate(args)
+            except Exception as exc:  # LibraryError / ProviderError carry static public text
+                holder["error"] = getattr(exc, "message", None) or getattr(exc, "public_message", None) or DRAFT_FAILED
+
+        thread = threading.Thread(target=work, name="sous-voice-draft", daemon=True)
+        self.pending = {"content_name": message["content_name"], "tool_use_id": message["tool_use_id"],
+                        "thread": thread, "holder": holder, "deadline": time.monotonic() + DRAFT_TIMEOUT}
+        thread.start()
+        return PENDING
+
+    def browser(self, body, now):
+        return []
+
+    def tick(self, now):
+        pending = self.pending
+        if pending is None:
+            return []
+        if pending["thread"].is_alive():
+            if now < pending["deadline"]:
+                return []
+            result = {"error": DRAFT_FAILED}
+        elif self.vault.epoch != self.epoch:  # settings changed meanwhile: discard the draft
+            result = {"error": DRAFT_FAILED}
+        elif "draft" in pending["holder"]:
+            draft = pending["holder"]["draft"]
+            recipe = draft.get("recipe") or {}
+            self.ws.send(json.dumps({"type": "recipe_draft", "recipe": recipe,
+                                     "warnings": draft.get("warnings") or []}))
+            result = {"drafted": clean_text(str(recipe.get("name") or "Recipe"), 120),
+                      "steps": [clean_text(str(step.get("title") or ""), 80) for step in recipe.get("steps") or []],
+                      "note": "The draft is open on screen for the cook to review and save. You cannot save it."}
+        else:
+            result = {"error": clean_text(str(pending["holder"].get("error") or DRAFT_FAILED), 300)}
+        self.pending = None
+        return [(pending["content_name"], pending["tool_use_id"], result)]
+
+    def poll(self):
+        return None, None
+
+
+def _run(ws, state, bridge, vault, epoch, auth_valid, handler):
     bridge.start()
     started = last_audio = time.monotonic()
     next_poll = started + POLL_INTERVAL
     ready = False
     terminal = None
+
+    def answer(answers):
+        for item in answers:
+            if item is not None and not bridge.answer_context(*item):
+                return _error(SLOW)
+        return None
+
     try:
         while terminal is None:
             finished = bridge.finished.is_set()
             for message in bridge.drain():
                 if message["type"] == CONTEXT_REQUEST:
-                    if "result" in message:
-                        result = message["result"]
-                    else:
-                        fresh = db.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
-                        if fresh is None or fresh["status"] != "active" or not fresh["recipe_snapshot"]:
-                            result = {"error": NOT_ACTIVE}
-                        else:
-                            fresh_recipe = json.loads(fresh["recipe_snapshot"])
-                            at = clock()  # read-only: named timers and unacknowledged advisory alerts
-                            tools = cooking.voice_context(db, session_id, at, clean_text, format_seconds)
-                            result = {"context": describe_state(fresh_recipe, fresh, at, tools)[:MAX_CONTEXT]}
-                    if not bridge.answer_context(message["content_name"], message["tool_use_id"], result):
-                        terminal = _error(SLOW)
+                    result = message["result"] if "result" in message else handler.tool(message)
+                    if result is not PENDING:
+                        terminal = answer([(message["content_name"], message["tool_use_id"], result)])
                     continue  # internal request: never expose it to the browser
                 if message["type"] == "ready":
                     ready, last_audio = True, time.monotonic()
                 ws.send(json.dumps(message))
+            if terminal is not None:
+                break
             if finished:
                 if bridge.outbox.empty():
                     terminal = bridge.terminal()
                 continue
             now = time.monotonic()
+            terminal = answer(handler.tick(now))
+            if terminal is not None:
+                break
             current_epoch, current = vault.lease()  # in-memory only; never an ambient lookup
             if now - started >= MAX_STREAM_SECONDS:
                 terminal = {"type": "stopped", "reason": "time_limit"}
@@ -1002,7 +1350,7 @@ def _run(ws, state, open_stream, db, session_id, row, vault, epoch, connection, 
                 if not auth_valid():  # logout, password change or reset revoked this login
                     terminal = {"type": "stopped", "reason": "signed_out"}
                     break
-                update, end = watcher.poll(clock())
+                update, end = handler.poll()
                 if end:
                     terminal = {"type": "stopped", "reason": end}
                 elif update and ready and not bridge.send_text(update):
@@ -1019,10 +1367,15 @@ def _run(ws, state, open_stream, db, session_id, row, vault, epoch, connection, 
                     if not bridge.send_audio(bytes(message)):
                         terminal = _error(SLOW)
                     last_audio = time.monotonic()
-            elif len(message) <= MAX_CONTROL_BYTES and _json_object(message) == {"type": "stop"}:
-                terminal = {"type": "stopped", "reason": "client_stop"}
             else:
-                terminal = _error(BAD_MESSAGE)
+                body = _json_object(message) if len(message) <= MAX_FRAME_MESSAGE else None
+                if (body is not None and body.get("type") in handler.browser_types
+                        and set(body) <= {"type", "id", "image", "error"}):
+                    terminal = answer(handler.browser(body, time.monotonic()))
+                elif len(message) <= MAX_CONTROL_BYTES and body == {"type": "stop"}:
+                    terminal = {"type": "stopped", "reason": "client_stop"}
+                else:
+                    terminal = _error(BAD_MESSAGE)
     finally:
         bridge.stop()
         if not bridge.join(SHUTDOWN_TIMEOUT):

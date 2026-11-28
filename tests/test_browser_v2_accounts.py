@@ -23,14 +23,16 @@ class SousV2AccountBrowserTests(unittest.TestCase):
 
     def setUp(self):
         from app import create_app
+        from tests.support import ready_shared_vault
         from werkzeug.serving import make_server
 
-        self.temp = tempfile.TemporaryDirectory(prefix="sous-v2-accounts-", dir="/tmp")
+        self.temp = tempfile.TemporaryDirectory(prefix="sous-v2-accounts-", dir=tempfile.gettempdir())
         self.addCleanup(self.temp.cleanup)
         recipe_dir = Path(self.temp.name) / "recipes"
         recipe_dir.mkdir()
         shutil.copyfile(Path(__file__).resolve().parents[1] / "recipes" / "00-scrambled-eggs.json", recipe_dir / "00-scrambled-eggs.json")
         self.app = create_app({"TESTING": True, "DATABASE": os.path.join(self.temp.name, "accounts.sqlite3"), "SECRET_KEY": "synthetic-account-browser-key", "RECIPE_DIR": str(recipe_dir)})
+        ready_shared_vault(self.app)  # V3: one synthetic shared Bedrock connection
         self.server = make_server("127.0.0.1", 0, self.app, threaded=True)
         self.server_thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.server_thread.start()
@@ -50,7 +52,10 @@ class SousV2AccountBrowserTests(unittest.TestCase):
                 const stream = canvas.captureStream(1);
                 stream.getTracks().forEach(track => {
                   const stop = track.stop.bind(track);
-                  track.stop = () => { window.notifySyntheticTrackStopped(); stop(); };
+                  track.stop = () => {
+                    try { sessionStorage.setItem('syntheticStops', String(Number(sessionStorage.getItem('syntheticStops') || 0) + 1)); } catch {}
+                    window.notifySyntheticTrackStopped(); stop();
+                  };
                 });
                 return stream;
               }
@@ -61,6 +66,8 @@ class SousV2AccountBrowserTests(unittest.TestCase):
         self.page = self.context.new_page()
         self.page_errors = []
         self.page.on("pageerror", lambda error: self.page_errors.append(str(error)))
+        self.console_messages = []
+        self.page.on("console", lambda message: self.console_messages.append(f"{message.type}: {message.text}"))
         self.page.goto(f"http://127.0.0.1:{self.server.server_port}", wait_until="networkidle")
 
     def _track_stopped(self):
@@ -91,10 +98,6 @@ class SousV2AccountBrowserTests(unittest.TestCase):
             self.page.get_by_text("Saved. New checks use this interval.").wait_for()
             self.page.locator("#nav-cooking").click()
             self.page.locator("#setup-panel").wait_for(state="visible")
-        if not self.page.locator("#provider-overrides").evaluate("element => element.open"):
-            self.page.locator("#provider-overrides > summary").click()
-        self.page.locator("#provider-select").select_option("ollama")
-        self.page.locator("#model-input").fill("synthetic-no-call")
         self.page.locator("#start-session").click()
         self.page.locator("#session-panel").wait_for(state="visible")
         self.page.locator("#camera-toggle").click()
@@ -182,10 +185,6 @@ class SousV2AccountBrowserTests(unittest.TestCase):
         card = self.page.locator(".recipe-entry").filter(has_text="Measured rice").filter(has_text="serves 4")
         card.get_by_role("button", name="Cook this").click()
         self.page.locator("#setup-panel").wait_for(state="visible")
-        if not self.page.locator("#provider-overrides").evaluate("element => element.open"):
-            self.page.locator("#provider-overrides > summary").click()
-        self.page.locator("#provider-select").select_option("ollama")
-        self.page.locator("#model-input").fill("synthetic-no-call")
         self.page.locator("#start-session").click()
         self.page.locator("#session-panel").wait_for(state="visible")
         session = self.page.request.get(f"{origin}/api/sessions/active").json()["session"]
@@ -292,16 +291,16 @@ class SousV2AccountBrowserTests(unittest.TestCase):
         self.page.locator("#camera-toggle").click()
         self.page.locator("#camera-video").wait_for(state="visible")
         self.logout()
-        self.assertGreaterEqual(self.track_stops, 1, "Logout must stop every active synthetic camera track.")
+        # Counted inside the page (sessionStorage survives the logout reload). The exposed binding's
+        # Python callback can arrive after logout() returns, so it alone made this check racy.
+        page_stops = int(self.page.evaluate("() => sessionStorage.getItem('syntheticStops') || '0'"))
+        self.assertGreaterEqual(page_stops, 1, f"Logout must stop every active synthetic camera track. "
+                                f"page_errors={self.page_errors} console={self.console_messages[-10:]}")
         self.assertEqual(self.page_errors, [])
 
     def test_real_cooking_tools_advisory_and_history_persist(self):
         expect = self.expect
         self.create_first_admin()
-        if not self.page.locator("#provider-overrides").evaluate("element => element.open"):
-            self.page.locator("#provider-overrides > summary").click()
-        self.page.locator("#provider-select").select_option("ollama")
-        self.page.locator("#model-input").fill("synthetic-no-call")
         self.page.locator("#start-session").click()
         expect(self.page.locator("#session-panel")).to_be_visible()
 

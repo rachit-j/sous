@@ -27,3 +27,6 @@ venv/
 
 # Local launch-video output
 /brag-output/
+
+# Private team handbook (contains credentials)
+/handbook/

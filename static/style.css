@@ -1,30 +1,40 @@
 /* Sous visual system: see docs/design.md */
 :root {
   color-scheme: light;
-  /* Neutrals: cool grey surfaces, charcoal ink */
-  --bg: #f4f5f7;
+  /* Brand palette (matches the final presentation deck) */
+  --forest: #1d4633;
+  --forest-deep: #143324;
+  --sage: #dbe4d3;
+  --sage-soft: #eaf0e5;
+  --terracotta: #eb693f;
+  --terracotta-ink: #a8421d;
+  --peach: #f8e3d2;
+  --cream: #faf7ef;
+  /* Neutrals: warm cream surfaces, dark green-charcoal ink */
+  --bg: var(--cream);
   --surface: #ffffff;
-  --surface-sunken: #f4f5f7;
-  --surface-hover: #eef0f3;
-  --line: #e1e4e9;
-  --line-strong: #c9ced6;
-  --control-border: #868d99;
-  --ink: #1b1f24;
-  --ink-2: #353b44;
-  --ink-3: #555c67;
-  --ink-4: #646b77;
-  --primary: #1f2329;
-  --primary-hover: #0d0f12;
-  --disabled-bg: #e6e8ec;
-  --disabled-ink: #7b828d;
-  /* Accents: used for state only */
+  --surface-sunken: #f4f0e6;
+  --surface-hover: #efeadf;
+  --line: #e7e0d1;
+  --line-strong: #d3cab7;
+  --control-border: #7a7f78;
+  --ink: #1a2e24;
+  --ink-2: #33433a;
+  --ink-3: #4d5a52;
+  --ink-4: #5c6862;
+  --primary: var(--forest);
+  --primary-hover: var(--forest-deep);
+  --disabled-bg: #e9e5dc;
+  --disabled-ink: #767b74;
+  /* State colors: success, info, warning and error keep distinct meanings */
   --green: #16794a;
   --green-ink: #12603b;
-  --green-soft: #e8f4ed;
+  --green-soft: #e6f2e9;
   --green-line: #a9d5bb;
-  --blue: #2357c6;
-  --blue-ink: #1c47a3;
-  --blue-soft: #eaf0fc;
+  /* "Info" accents use the brand forest/sage family instead of blue */
+  --blue: var(--forest);
+  --blue-ink: var(--forest);
+  --blue-soft: var(--sage-soft);
   --amber: #b26a00;
   --amber-ink: #7d4a00;
   --amber-soft: #fdf4e3;
@@ -33,11 +43,15 @@
   --red-soft: #fdf0ef;
   --red-line: #f1bcb7;
   /* Shape and space */
-  --radius-panel: 12px;
-  --radius-control: 8px;
-  --shadow-float: 0 10px 28px rgb(16 24 40 / 12%), 0 2px 6px rgb(16 24 40 / 8%);
+  --radius-panel: 16px;
+  --radius-control: 10px;
+  --shadow-card: 0 1px 2px rgb(29 70 51 / 5%), 0 2px 8px rgb(29 70 51 / 4%);
+  --shadow-float: 0 12px 28px rgb(29 70 51 / 14%), 0 2px 6px rgb(29 70 51 / 8%);
   --ease-out: cubic-bezier(.16, 1, .3, 1);
-  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  /* Type: system fonts only (no downloads). Headings prefer a rounded face where the OS has one. */
+  --font-body: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-heading: ui-rounded, "SF Pro Rounded", "Nunito", "Varela Round", var(--font-body);
+  font-family: var(--font-body);
   font-size: 100%;
   line-height: 1.5;
   font-synthesis: none;
@@ -53,7 +67,7 @@ html { min-width: 320px; scroll-behavior: smooth; scrollbar-color: var(--line-st
 body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; caret-color: var(--blue); }
 button, input, select { font: inherit; color: inherit; }
 button, summary, select { -webkit-tap-highlight-color: transparent; }
-::selection { color: var(--ink); background: #cfdcf7; }
+::selection { color: var(--ink); background: var(--sage); }
 :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 [hidden] { display: none !important; }
 h1, h2, h3, p { margin-top: 0; }
@@ -71,7 +85,7 @@ h1, h2, h3 { color: var(--ink); overflow-wrap: anywhere; text-wrap: balance; }
 .brand-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 7px; background: var(--primary); color: #fff; }
 .brand-mark .icon { width: 18px; height: 18px; stroke-width: 2; }
 .connection-state { display: inline-flex; align-items: center; gap: .5rem; min-height: 28px; padding: .25rem .625rem; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-3); font-size: .8125rem; }
-.state-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; display: inline-block; background: #a3a9b3; }
+.state-dot { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; display: inline-block; background: #a7aca3; }
 .connection-state.ready .state-dot { background: var(--green); }
 .connection-state.problem { border-color: var(--red-line); background: var(--red-soft); color: var(--red); }
 .connection-state.problem .state-dot { background: var(--red); }
@@ -97,11 +111,11 @@ h1, h2, h3 { color: var(--ink); overflow-wrap: anywhere; text-wrap: balance; }
   transition: border-color .15s ease, box-shadow .15s ease;
 }
 :is(.field, .timer-form, .command-form, .correct-form) :is(input:not([type=radio]), select):hover:not(:disabled) { border-color: var(--ink-3); }
-:is(.field, .timer-form, .command-form, .correct-form) :is(input:not([type=radio]), select):focus-visible { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgb(35 87 198 / 22%); }
+:is(.field, .timer-form, .command-form, .correct-form) :is(input:not([type=radio]), select):focus-visible { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgb(29 70 51 / 22%); }
 :is(.field, .timer-form, .command-form, .correct-form) :is(input:not([type=radio]), select):disabled { border-color: var(--line-strong); background-color: var(--surface-sunken); color: var(--disabled-ink); cursor: not-allowed; }
 :is(.field, .timer-form, .command-form, .correct-form) :is(input:not([type=radio]), select)[aria-invalid="true"] { border-color: var(--red); box-shadow: 0 0 0 3px rgb(180 35 24 / 14%); }
 :is(.field, .timer-form, .command-form, .correct-form) :is(input:not([type=radio]), select):user-invalid { border-color: var(--red); box-shadow: 0 0 0 3px rgb(180 35 24 / 14%); }
-select { appearance: none; padding-right: 2.5rem !important; text-overflow: ellipsis; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%23555c67' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E"); background-position: right .75rem center; background-repeat: no-repeat; }
+select { appearance: none; padding-right: 2.5rem !important; text-overflow: ellipsis; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%234d5a52' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E"); background-position: right .75rem center; background-repeat: no-repeat; }
 input::placeholder { color: var(--ink-4); opacity: 1; }
 input[type=number] { font-variant-numeric: tabular-nums; }
 
@@ -110,7 +124,7 @@ input[type=number] { font-variant-numeric: tabular-nums; }
 .button:disabled { cursor: not-allowed; }
 .button-primary { background: var(--primary); color: #fff; }
 .button-primary:hover:not(:disabled) { background: var(--primary-hover); }
-.button-primary:active:not(:disabled) { background: #000; }
+.button-primary:active:not(:disabled) { background: #0e261b; }
 .button-primary:disabled { background: var(--disabled-bg); color: var(--disabled-ink); }
 .button-secondary { border-color: var(--line-strong); background: var(--surface); color: var(--ink); }
 .button-secondary:hover:not(:disabled) { border-color: var(--ink-4); background: var(--surface-hover); }
@@ -142,7 +156,7 @@ input[type=number] { font-variant-numeric: tabular-nums; }
 .setup-header h1 { margin-bottom: .375rem; font-size: 1.75rem; line-height: 1.2; letter-spacing: -.02em; font-weight: 650; }
 .setup-form { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(320px, 1fr); border: 1px solid var(--line); border-radius: var(--radius-panel); background: var(--surface); overflow: hidden; }
 .setup-recipe, .setup-options { min-width: 0; padding: 1.75rem; }
-.setup-options { display: grid; align-content: start; gap: 1.25rem; border-left: 1px solid var(--line); background: #fafbfc; }
+.setup-options { display: grid; align-content: start; gap: 1.25rem; border-left: 1px solid var(--line); background: #fcfaf5; }
 .pane-title { margin: 0; font-size: 1rem; font-weight: 650; }
 .recipe-peek { container-type: inline-size; margin-top: 1.5rem; }
 .recipe-peek:empty { display: none; }
@@ -273,7 +287,7 @@ input[type=number] { font-variant-numeric: tabular-nums; }
 .timer-readout { color: var(--ink-4); font-size: 1.75rem; line-height: 1.1; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -.02em; white-space: nowrap; }
 .timer-readout[data-state="running"] { color: var(--blue-ink); }
 .timer-readout[data-state="done"] { color: var(--amber-ink); }
-.timer-panel:has(.timer-readout[data-state="running"]) { border-color: #c4d3f3; }
+.timer-panel:has(.timer-readout[data-state="running"]) { border-color: var(--sage); }
 .timer-panel:has(.timer-readout[data-state="running"]) #timer-status { color: var(--blue-ink); }
 .timer-panel:has(.timer-readout[data-state="done"]) { border-color: var(--amber-line); background: var(--amber-soft); }
 .timer-panel:has(.timer-readout[data-state="done"]) #timer-status { color: var(--amber-ink); font-weight: 600; }
@@ -587,3 +601,67 @@ input[type=number] { font-variant-numeric: tabular-nums; }
 .recipe-voice-panel .voice-transcript { max-height: 320px; }
 .recipe-voice-panel .voice-transcript:empty { display: none; }
 #recipe-voice-toggle[aria-pressed="true"] { border-color: var(--green); color: var(--green-ink); }
+
+/* ------------------------------------------------------------------
+   Sous brand layer: warm, friendly surfaces shared by every page.
+   Styling only: no layout moves, no DOM or behavior changes.
+   ------------------------------------------------------------------ */
+h1, h2, .brand-word, .peek-title, .recipe-heading { font-family: var(--font-heading); }
+h1 { font-weight: 700; letter-spacing: -.015em; color: var(--forest); }
+h2 { font-weight: 700; }
+
+/* Wordmark */
+.topbar { height: 64px; border-bottom-color: var(--line); background: rgb(255 255 255 / 85%); backdrop-filter: saturate(1.2) blur(6px); }
+.brand { gap: .5rem; color: var(--forest); }
+.brand-mark { width: 34px; height: 34px; border-radius: 0; background: transparent; color: var(--terracotta); }
+.brand-logo { width: 34px; height: 34px; display: block; }
+.brand-word { font-size: 1.5rem; font-weight: 800; letter-spacing: -.02em; line-height: 1; }
+.nav-button { font-weight: 600; }
+.nav-button.active { background: var(--forest); color: #fff; }
+.app-nav { background: var(--surface-sunken); }
+
+/* Cards: subtle rounded panels with a soft shadow */
+.panel, .cook-column, .setup-form, .recipe-entry, .completion-panel { border-color: var(--line); box-shadow: var(--shadow-card); }
+.history-entry-button { border-radius: var(--radius-control); }
+.history-entry-button:hover, .recipe-entry:hover { border-color: var(--line-strong); }
+.lede { color: var(--ink-3); }
+
+/* Buttons: forest primary, outlined secondary */
+.button-secondary { border-color: var(--line-strong); color: var(--forest); }
+.button-secondary:hover:not(:disabled) { border-color: var(--forest); background: var(--sage-soft); }
+.button-ghost { color: var(--ink-2); }
+.button-ghost:hover:not(:disabled) { background: var(--sage-soft); color: var(--forest); }
+.button-primary:not(:disabled) { box-shadow: 0 1px 2px rgb(20 51 36 / 18%); }
+
+/* Selected states use sage */
+.radio-choice:has(input:checked) { border-color: var(--forest); background: var(--sage-soft); box-shadow: inset 0 0 0 1px var(--forest); }
+.radio-choice input, .check-choice input, .prep-checklist input { accent-color: var(--forest); }
+.mode-badge { border-color: var(--sage); background: var(--sage-soft); color: var(--forest); }
+
+/* Login */
+.auth-panel h1 { font-size: 2rem; }
+.auth-form { border-radius: var(--radius-panel); }
+
+/* Start cooking */
+.setup-header h1, .settings-header h1, .page-header h1, .completion-panel h1 { font-size: 2rem; }
+.setup-options { background: #fcfaf5; }
+.peek-ingredients li::before, .ingredient-list li::before { background: var(--terracotta); }
+.peek-steps li::before { color: var(--terracotta-ink); }
+
+/* Recipe library and editor */
+.recipe-entry { gap: .25rem; }
+.recipe-entry h2 { color: var(--forest); }
+.step-editor-row { background: #fcfaf5; }
+
+/* Completion */
+.completion-mark { background: var(--sage); color: var(--forest); }
+
+/* Toast keeps strong contrast on the forest background */
+.toast { background: var(--forest); }
+
+@media (max-width: 640px) {
+  .topbar { height: auto; }
+  .brand-word { font-size: 1.25rem; }
+  .brand-mark, .brand-logo { width: 28px; height: 28px; }
+  .setup-header h1, .settings-header h1, .page-header h1, .auth-panel h1, .completion-panel h1 { font-size: 1.5rem; }
+}

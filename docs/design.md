@@ -15,26 +15,32 @@ Sous is an operating tool used at a stove: glanced at from a distance, touched w
 
 Defined as custom properties on `:root`.
 
+Brand palette (from the final presentation deck): forest `#1d4633` (`--forest`), sage `#dbe4d3` (`--sage`, with `--sage-soft` `#eaf0e5`), terracotta `#eb693f` (`--terracotta`, text uses `--terracotta-ink` `#a8421d`), peach `#f8e3d2` (`--peach`) and cream `#faf7ef` (`--cream`). Forest is for primary actions, sage for supportive information and selected states, terracotta sparingly for accents (logo, list bullets, the "checking" state). Never put small white text on terracotta (3.2:1).
+
 | Role | Token | Value | Use |
 |---|---|---|---|
-| Page | `--bg` | `#f4f5f7` | Page background, sunken insets |
+| Page | `--bg` | `#faf7ef` (cream) | Page background |
 | Surface | `--surface` | `#ffffff` | Panels, inputs |
-| Hover surface | `--surface-hover` | `#eef0f3` | Hover fills, step number tile, video placeholder |
-| Divider | `--line` | `#e1e4e9` | Panel borders, separators |
-| Strong line | `--line-strong` | `#c9ced6` | Secondary button and choice borders |
-| Control border | `--control-border` | `#868d99` | Text inputs and selects (≥3:1 on white) |
-| Ink | `--ink` / `--ink-2` / `--ink-3` / `--ink-4` | `#1b1f24` / `#353b44` / `#555c67` / `#646b77` | Headings / instruction body / secondary / captions (all ≥4.5:1 on page and surface) |
-| Primary | `--primary` / `--primary-hover` | `#1f2329` / `#0d0f12` | Primary buttons, progress fill, current recipe step |
-| Green | `--green`, `--green-ink`, `--green-soft`, `--green-line` | | Selected mode, guidance on, camera on, completed steps, completion |
-| Blue | `--blue`, `--blue-ink`, `--blue-soft` | | Focus ring, running timer, confidence pill |
-| Amber | `--amber`, `--amber-ink`, `--amber-soft`, `--amber-line` | | Notices, finished timer |
+| Sunken / hover | `--surface-sunken` / `--surface-hover` | `#f4f0e6` / `#efeadf` | Insets, hover fills, video placeholder |
+| Divider | `--line` | `#e7e0d1` | Panel borders, separators |
+| Strong line | `--line-strong` | `#d3cab7` | Secondary button and choice borders |
+| Control border | `--control-border` | `#7a7f78` | Text inputs and selects (≥3:1 on white) |
+| Ink | `--ink` / `--ink-2` / `--ink-3` / `--ink-4` | `#1a2e24` / `#33433a` / `#4d5a52` / `#5c6862` | Headings / instruction body / secondary / captions (all ≥4.5:1 on cream and white) |
+| Primary | `--primary` / `--primary-hover` | forest / `#143324` | Primary buttons, progress fill, nav, toast |
+| Green | `--green`, `--green-ink`, `--green-soft`, `--green-line` | | Success: guidance on, camera on, recent check, completed steps |
+| Blue (info) | `--blue`, `--blue-ink`, `--blue-soft` | forest / forest / sage-soft | Focus ring, running timer. Kept as token names so existing rules keep working |
+| Amber | `--amber`, `--amber-ink`, `--amber-soft`, `--amber-line` | | Warnings: notices, finished timer, stale or blocked view |
 | Red | `--red`, `--red-soft`, `--red-line` | | Error messages, error toasts, invalid inputs, connection problem |
 
-Radii: panels `12px`, controls `8px`, badges and pills fully rounded. Elevation is declared once: panels use a 1px border; only floating elements (correct-step popover, toast) use `--shadow-float`.
+Radii: panels `16px`, controls `10px` (the correct-step popover stays `12px`), badges and pills fully rounded. Panels use a 1px border plus the subtle `--shadow-card`; floating elements (correct-step popover, toast) use `--shadow-float`.
+
+Camera health (`#monitoring-health[data-state]`, mirrored on the kitchen overlay) uses a dot plus text: `recent` green ("Watching"), `pending` peach/terracotta ("Checking…"), `paused`/`camera_off` neutral, `stale`/`obscured` amber, `error` red.
+
+Logo: an inline SVG chef hat with a smile in terracotta beside a rounded forest "Sous" wordmark (`.brand-mark`, `.brand-word`); the same mark is the favicon.
 
 ## Typography
 
-One system sans stack (`ui-sans-serif, system-ui, …`) with a fixed rem scale; no web fonts or external assets.
+One system sans stack (`--font-body`) with a fixed rem scale; `h1`, `h2` and the wordmark use `--font-heading`, which prefers a rounded system face (`ui-rounded`, SF Pro Rounded) and falls back to the body stack. No web fonts or external assets.
 
 | Element | Size | Weight |
 |---|---|---|
@@ -97,7 +103,7 @@ A centered panel with a status mark, the `h1` (`Cooking complete.` or `Session e
 - **Inputs and selects:** 44px default height (36px in compact tool forms), charcoal-grey border, blue focus ring, muted disabled fill, red border and ring for `:user-invalid` or `aria-invalid="true"`.
 - **Focus:** `2px` blue outline with `2px` offset on every focusable element. Radio cards show the ring on the card.
 - **Messages:** camera and voice status lines are grey, or red with `.error`. Toasts are charcoal, or red-tinted with `.error`.
-- **Timer readout:** `#timer-readout[data-state]` is `idle` (grey), `running` (blue, with blue panel border) or `done` (amber panel). app.js sets the attribute in `updateTimerDisplay`.
+- **Timer readout:** `#timer-readout[data-state]` is `idle` (grey), `running` (forest, with sage panel border) or `done` (amber panel). app.js sets the attribute in `updateTimerDisplay`.
 - **Camera indicator:** an outlined dot that fills green when the camera is on. The caption text always states the camera state, so color is never the only signal.
 
 ## Motion

@@ -726,3 +726,5 @@ h2 { font-weight: 700; }
 .voice-transcript { background: #fcfaf5; }
 @media (max-width: 640px) { .step-instruction { font-size: 1.125rem; } }
 .session-panel.kitchen-mode .step-instruction { font-size: clamp(1.0625rem, 1.4vw, 1.25rem); color: var(--ink); }
+/* Popover keeps the original 12px corner so its edges stay fully hit-testable */
+.correct-form { border-radius: 12px; }

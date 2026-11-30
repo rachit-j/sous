@@ -665,3 +665,64 @@ h2 { font-weight: 700; }
   .brand-mark, .brand-logo { width: 28px; height: 28px; }
   .setup-header h1, .settings-header h1, .page-header h1, .auth-panel h1, .completion-panel h1 { font-size: 1.5rem; }
 }
+
+/* ------------------------------------------------------------------
+   Cooking workspace polish (styling only; same layout and positions)
+   ------------------------------------------------------------------ */
+/* Current step stays the hero: sage step number, large readable text */
+.step-number { background: var(--sage); color: var(--forest); border-radius: 999px; min-width: 2.5rem; height: 2.5rem; font-size: .9375rem; }
+.current-step h2 { color: var(--forest); font-weight: 700; }
+.step-instruction { color: var(--ink); font-size: 1.25rem; line-height: 1.55; }
+.progress-track { background: var(--sage-soft); }
+.progress-track span { background: var(--forest); }
+.progress-copy span:first-child { color: var(--forest); }
+.visual-cue { border: 1px solid var(--sage); background: var(--sage-soft); }
+.cue-icon { color: var(--forest); }
+.visual-cue strong { color: var(--forest); }
+.visual-cue p { color: var(--ink-2); }
+
+/* Primary vs secondary step actions */
+.step-actions .button-large.button-primary { min-height: 52px; font-size: 1.0625rem; }
+.manual-tools { border-top-color: var(--line); }
+#end-session { color: var(--ink-3); }
+
+/* "What Sous sees": easier to notice, still framed as an interpretation */
+.observation-panel { border-color: var(--sage); border-left: 4px solid var(--forest); }
+.observation-panel .panel-head h2 { color: var(--forest); font-size: 1rem; }
+.observation-content > .observation-text { color: var(--ink); font-size: 1.0625rem; font-weight: 600; line-height: 1.45; }
+.observation-content > .evidence-text { font-size: .9375rem; }
+.confidence-pill { background: var(--sage); color: var(--forest); }
+
+/* Camera health states: watching / analyzing / paused / attention */
+.monitoring-health { display: flex; gap: .5rem; align-items: baseline; border: 1px solid transparent; }
+.monitoring-health::before { content: ""; flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: currentColor; transform: translateY(-1px); }
+.monitoring-health[data-state="recent"] { border-color: var(--green-line); }
+.monitoring-health[data-state="pending"] { background: var(--peach); color: var(--terracotta-ink); border-color: #f0c9ad; }
+.monitoring-health[data-state="paused"], .monitoring-health[data-state="camera_off"], .monitoring-health[data-state="unknown"] { background: var(--surface-sunken); color: var(--ink-3); border-color: var(--line); }
+.monitoring-health[data-state="stale"], .monitoring-health[data-state="obscured"] { border-color: var(--amber-line); }
+.monitoring-health[data-state="error"] { border-color: var(--red-line); }
+.thinking-dots span { background: var(--terracotta); }
+.camera-indicator.on { border-color: var(--green); background: var(--green); box-shadow: 0 0 0 3px var(--green-soft); }
+.monitoring-badge { background: var(--surface-sunken); }
+.monitoring-badge.active { border-color: var(--green-line); background: var(--green-soft); color: var(--green-ink); }
+.video-frame { background: var(--surface-sunken); border-radius: 12px; }
+
+/* Kitchen view overlay: nudges sit low so the middle of the frame stays visible */
+.kitchen-overlay .overlay-step, .kitchen-overlay .overlay-timer, .kitchen-overlay .overlay-status, .kitchen-overlay .overlay-caption { background: rgb(20 51 36 / 82%); border-radius: 12px; }
+.kitchen-overlay .overlay-caption { margin-top: auto; max-width: min(90%, 46rem); padding: .625rem 1rem; font-weight: 600; line-height: 1.35; box-shadow: 0 4px 14px rgb(0 0 0 / 18%); }
+.kitchen-overlay .overlay-status { display: inline-flex; align-items: center; gap: .4375rem; }
+.kitchen-overlay .overlay-status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #c9d3c3; }
+.kitchen-overlay .overlay-status[data-state="recent"]::before { background: #6fd39a; }
+.kitchen-overlay .overlay-status[data-state="pending"] { background: rgb(168 66 29 / 90%); }
+.kitchen-overlay .overlay-status[data-state="pending"]::before { background: var(--peach); }
+.kitchen-overlay .overlay-status[data-state="paused"], .kitchen-overlay .overlay-status[data-state="camera_off"] { background: rgb(51 67 58 / 86%); }
+.kitchen-overlay .overlay-status[data-state="error"]::before, .kitchen-overlay .overlay-status[data-state="stale"]::before, .kitchen-overlay .overlay-status[data-state="obscured"]::before { background: #fff; }
+.kitchen-overlay .overlay-timer[data-state="done"] { background: rgb(178 106 0 / 92%); }
+
+/* Timer, recipe outline and voice pick up the brand accents */
+.timer-readout[data-state="running"] { color: var(--forest); }
+.recipe-steps li.current { background: var(--sage-soft); color: var(--forest); }
+.voice-line.assistant { border-left-color: var(--forest); }
+.voice-transcript { background: #fcfaf5; }
+@media (max-width: 640px) { .step-instruction { font-size: 1.125rem; } }
+.session-panel.kitchen-mode .step-instruction { font-size: clamp(1.0625rem, 1.4vw, 1.25rem); color: var(--ink); }

@@ -2,6 +2,8 @@
 
 A browser-based AI cooking assistant with visual progress tracking and conversational voice guidance.
 
+Demo Video: [YouTube](https://youtu.be/qhGJfjo-dT8)
+
 Sous combines structured recipes, periodic camera observations, and spoken assistance to help cooks follow a recipe while keeping their hands free. Users can choose between quiet monitoring and step-by-step guidance, ask questions about the current cooking state, and correct the system when its observations are wrong.
 
 [Open Sous](https://sous.rachitjaiswal.com) · [Quick start](#quick-start) · [Architecture](#architecture) · [Documentation](#documentation)

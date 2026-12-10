@@ -1,89 +1,205 @@
 # Sous
 
-A Flask cooking companion for a small trusted group, with separate accounts and AWS connections. Scrambled eggs is the first bundled recipe. A webcam supplies periodic snapshots; Sous tracks the recipe, speaks useful updates, and lets the cook correct its understanding. V2 is a browser app; native iOS and TestFlight are deferred.
+A browser-based AI cooking assistant with visual progress tracking and conversational voice guidance.
 
-## Run with Docker
+Sous combines structured recipes, periodic camera observations, and spoken assistance to help cooks follow a recipe while keeping their hands free. Users can choose between quiet monitoring and step-by-step guidance, ask questions about the current cooking state, and correct the system when its observations are wrong.
+
+[Open Sous](https://sous.rachitjaiswal.com) · [Quick start](#quick-start) · [Architecture](#architecture) · [Documentation](#documentation)
+
+## Guidance modes
+
+| Mode | Experience |
+| --- | --- |
+| **Keep an Eye Out** | Follow progress on screen, with spoken interruptions focused on timers and advisory alerts. Ask questions whenever you need help. |
+| **Talk Me Through It** | Hear each new step along with conversational guidance as you cook. |
+
+Switch modes during a session, interrupt a spoken response, or pause guidance. **Next**, **Back**, and **Correct Step** keep the cook in control when the camera misses something or Sous gets it wrong.
+
+## Features
+
+- **Visual progress tracking.** Each step includes instructions and a visual completion cue. Periodic camera snapshots help Sous assess progress.
+- **Conversational voice.** Ask questions naturally and interrupt responses by speaking. The voice companion can retrieve the current recipe, progress, timers, and recent observations.
+- **On-demand camera questions.** Questions such as “What do you see?” can request a fresh camera snapshot through the vision model.
+- **Recipe generation.** Describe a dish, available ingredients, equipment, servings, and time. Review the generated draft in the editor before saving.
+- **Preparation and timers.** Use ingredient and equipment checklists, a quick timer, and multiple named timers.
+- **Personal and shared recipes.** Use bundled recipes, create personal recipes, copy shared recipes, and prepare serving-size drafts. Administrators can manage global recipes.
+- **Session history.** Review completed sessions and add private notes.
+- **Kitchen view.** A responsive layout keeps the camera, conversation, and cooking controls together, with optional fullscreen and screen wake lock where supported.
+
+The bundled **Desk demo — hand gestures** lets you try visual tracking and automatic step progression without ingredients or a kitchen, using real model inference.
+
+## Quick start
+
+### 1. Start the app
+
+Install Docker with Docker Compose, then run:
 
 ```sh
-docker compose up --build
+git clone https://github.com/rachit-j/sous.git
+cd sous
+docker compose up -d --build
 ```
 
-Open http://127.0.0.1:5050 and create the first administrator, then create other accounts in Settings. No host Python or Node setup is needed. Data persists in a named volume. An administrator saves one shared AWS Bedrock connection and vault passphrase in **Settings**, and every account uses it; environment cloud keys are not used. See [accounts](docs/accounts.md), [secure settings](docs/settings.md) and [Docker setup](docs/docker.md).
+Open **[http://127.0.0.1:5050](http://127.0.0.1:5050)** and create the first administrator account. Additional accounts are created by an administrator in **Settings**; there is no public signup.
 
-## V2 workspace
+No host Python or Node installation is needed. The default Compose configuration makes Sous accessible from your computer only.
 
-- **Recipes:** bundled and administrator-managed global recipes, private personal recipes, copying and serving-size drafts. The AI maker uses your unlocked AWS connection and returns an editable draft that you review and save.
-- **Cooking:** snapshot-based steps, preparation checklist, quick timer and multiple named timers. Camera observations can flag advisory hazards or possible emergencies, with evidence and acknowledgment.
-- **History:** your completed/ended cooks and private notes.
-- **Settings:** account administration, pantry/equipment preferences, your encrypted AWS connection, model, voice and snapshot interval.
+### 2. Connect AWS Bedrock
 
-See [cooking tools](docs/cooking-tools.md) for timer and advisory-monitoring behavior. Native iOS and TestFlight remain deferred.
+As an administrator, open **Settings**:
 
-## Local Flask development
+1. Create the shared credential vault with a separate unlock passphrase.
+2. Save an AWS access key ID, secret access key, optional session token, and region.
+3. Discover and select an image-capable model, or enter a compatible model or inference-profile ID.
+4. Save the shared model.
 
-Use Python 3.12 or newer. With [uv](https://docs.astral.sh/uv/):
+One administrator-managed AWS connection serves everyone on the instance. Other users do not need their own AWS credentials. Sous uses credentials saved in Settings; it does not use ambient AWS environment credentials or `AWS_PROFILE`.
+
+For conversational voice, the selected region and AWS permissions must also support **Amazon Nova 2 Sonic** (`amazon.nova-2-sonic-v1:0`). Voice uses that model independently of the selected vision model. Tiffany and Matthew are available voice choices.
+
+**After every server restart or deployment, an administrator must unlock the vault again.** Manual steps and timers remain usable while the connection is locked.
+
+See [provider setup](docs/providers.md) and [credential settings](docs/settings.md) for details.
+
+### 3. Start a cook
+
+Choose a recipe, review the preparation checklist, and select a guidance mode. Position the camera so it can see the relevant workspace, then enable monitoring. Start the voice companion separately when you want spoken conversation.
+
+Try **Desk demo — hand gestures** first to check your camera, model connection, and automatic progression. For cooking, an overhead or angled view helps show the contents of bowls and pans.
+
+Camera checks run every **10 seconds** by default, adjustable from **1–15 seconds** in Settings. You can also select **Analyze now**.
+
+### Managing the app
 
 ```sh
-uv venv --python 3.12
-uv pip install -r requirements.txt
+docker compose logs -f sous    # Follow application logs
+docker compose stop           # Stop while keeping data
+docker compose up -d          # Start again
+docker compose up -d --build   # Rebuild after code or recipe changes
+```
+
+Accounts, recipes, cooking history, and the encrypted vault persist in a named Docker volume. See [Docker setup](docs/docker.md) for storage and port configuration.
+
+## Architecture
+
+Sous separates model-generated observations and conversation from the application logic that manages cooking progress.
+
+- **Browser interface:** Captures camera snapshots and microphone audio, displays recipe progress and observations, and provides cooking controls. Communicates with the backend over HTTP and WebSockets.
+- **Flask backend:** Handles authentication, model requests, cooking sessions, timers, and step transitions. Validates model responses before applying changes.
+- **Vision model:** Uses AWS Bedrock to analyze snapshots against the current step's visual completion cue and answer on-demand camera questions.
+- **Voice companion:** Uses Amazon Nova 2 Sonic for spoken conversation, with tools to retrieve cooking context and request visual information.
+- **SQLite database:** Stores accounts, recipes, cooking sessions, timers, structured observations, and events.
+
+**Visual monitoring.** The browser sends a snapshot with the current recipe context. The backend validates the model's structured observation and decides whether it qualifies toward a step transition. Two consecutive completion observations with model-reported confidence of at least **0.85** are required to advance one step. An obstructed view or advisory safety concern cannot qualify. Confidence is a heuristic, not a calibrated accuracy guarantee.
+
+**Conversational assistance.** The voice companion uses `get_cooking_context` to retrieve current state and `look_at_camera` to request a fresh visual description. These tools are read-only: the conversational agent does not change cooking steps or timers. Recipe creation uses a separate `draft_recipe` tool that fills the editor without saving or starting a cook.
+
+**Human control.** Manual corrections invalidate outdated inference results so a delayed model response cannot overwrite the cook's correction. Reloading or restarting requires an explicit return to monitoring. Finishing the final step always requires user confirmation.
+
+### Stack and source map
+
+| Component | Implementation |
+| --- | --- |
+| Web app and APIs | Flask, Jinja, plain JavaScript, CSS |
+| Persistent state | SQLite |
+| Visual analysis and recipe generation | AWS Bedrock Converse |
+| Conversational voice | Amazon Nova 2 Sonic over a Flask-Sock WebSocket bridge |
+| Runtime | Docker, Gunicorn with one worker and eight threads |
+| Production delivery | GitHub Actions, GHCR, Docker Compose, host Nginx |
+
+| Path | Responsibility |
+| --- | --- |
+| `app.py` | API routes, cooking state, inference validation, and revision checks |
+| `providers.py` | Bedrock visual observations and on-demand camera descriptions |
+| `voice.py` | Streaming speech, interruption, context tools, and voice recipe drafting |
+| `recipe_ai.py` | Structured recipe generation |
+| `recipes.py`, `library.py`, `recipes/` | Recipe validation, personal/global libraries, and bundled recipe data |
+| `cooking.py` | Timers, preparation checklists, history, notes, and advisory alerts |
+| `accounts.py`, `settings.py` | Accounts, preferences, and the shared encrypted AWS vault |
+| `templates/`, `static/` | Browser interface, media capture, and kitchen layout |
+| `tests/`, `docs/` | Automated checks and detailed documentation |
+
+## Local development
+
+Use **Python 3.12**. There is no frontend build step.
+
+```sh
+python3.12 -m venv .venv
 source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
 flask --app app run --debug --host 127.0.0.1 --port 5050
 ```
 
-Open http://127.0.0.1:5050. Port 5050 avoids the macOS AirPlay service commonly using 5000. As an administrator, save the shared Bedrock connection in **Settings** (and unlock it after each restart), then allow webcam access when ready. See [provider setup](docs/providers.md).
+On Windows, activate with `.venv\Scripts\Activate.ps1` in PowerShell instead.
 
-An optional `.env` can configure the host port. AWS is configured by an administrator in Settings. V1 data stays on disk but is not silently assigned to new accounts; see [migration boundaries](docs/accounts.md#existing-v1-data).
+Configure AWS through the app's Settings page, as in the Docker setup. The current application uses Bedrock as its only model provider; older references to Ollama or other adapters describe previous versions.
 
-For a standard Python setup, create `.venv` with `python3 -m venv .venv`, activate it, and use `python -m pip install -r requirements.txt`.
+### Verification
 
-## Verify
+From the activated virtual environment:
 
 ```sh
-.venv/bin/python -m unittest discover -s tests -v
+python -m unittest discover -s tests -v
 node --check static/app.js
 node --check static/v2.js
+node --check static/kitchen.js
 node --check static/voice.js
 node --check static/voice-worklet.js
 ```
 
-Optional browser tests use only an isolated WebKit installation and profile under `/tmp`:
+Node is needed for these JavaScript syntax checks, not to run Sous.
+
+To include the synthetic localhost WebSocket tests:
 
 ```sh
-uv pip install -r requirements-dev.txt
-PLAYWRIGHT_BROWSERS_PATH=/tmp/sous-webkit .venv/bin/python -m playwright install webkit
-TMPDIR=/tmp SOUS_BROWSER_TESTS=1 PLAYWRIGHT_BROWSERS_PATH=/tmp/sous-webkit .venv/bin/python -m unittest tests.test_browser tests.test_browser_settings tests.test_browser_voice tests.test_browser_v2 tests.test_browser_v2_accounts -v
+SOUS_VOICE_SOCKET_TESTS=1 python -m unittest tests.test_voice_socket -v
 ```
 
-The browser suite mocks model output and camera permission; it never accesses personal browsers or physical cameras.
+Browser tests use an isolated WebKit installation under `/tmp` with synthetic media and mocked model responses:
 
-`SOUS_VOICE_SOCKET_TESTS=1 .venv/bin/python -m unittest tests.test_voice_socket -v` additionally verifies real localhost WebSockets against a synthetic upstream without calling AWS.
+```sh
+PLAYWRIGHT_BROWSERS_PATH=/tmp/sous-webkit python -m playwright install webkit
+TMPDIR=/tmp SOUS_BROWSER_TESTS=1 PLAYWRIGHT_BROWSERS_PATH=/tmp/sous-webkit \
+  python -m unittest tests.test_browser tests.test_browser_settings \
+  tests.test_browser_voice tests.test_browser_v2 tests.test_browser_v2_accounts -v
+```
 
-See [validation evidence](docs/validation.md) for observed checks and limitations. The test suite uses mocked model responses; it does not send kitchen images to remote providers.
+Automated checks do not establish real cooking accuracy or speech quality. See [validation evidence](docs/validation.md) for the scope of recorded checks and optional integration tests.
 
-## Conversational voice
+## Hosting
 
-For natural back-and-forth guidance, save and unlock your AWS connection in **Settings**, select Tiffany or Matthew, then explicitly start the **Voice companion** during a recipe. Voice uses Amazon Nova 2 Sonic independently of the camera model. Ask questions naturally; speaking interrupts Sous. Use headphones if speaker audio causes echo.
+For a remote instance, use HTTPS with the production Compose override and a configured reverse proxy. Camera and microphone access require a secure browser context, such as localhost or HTTPS.
 
-Your AWS region must support Nova 2 Sonic (`us-east-1`, `us-west-2`, `eu-north-1` or `ap-northeast-1`), with permission for `bedrock:InvokeModel` on `amazon.nova-2-sonic-v1:0`. Existing vision-model access does not guarantee voice access. Voice sends microphone audio to AWS while active and incurs AWS usage charges. Stop it when finished; calls end before the eight-minute service limit and require an explicit restart. See [AWS's API permissions](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithBidirectionalStream.html).
+The repository includes a server setup script, Nginx example, and CI workflow. CI validates the app and runtime image; successful `main` runs publish the tested image to GHCR. SSH deployment is enabled separately through repository configuration.
 
-The companion offers guidance using recipe state and recent camera evidence; use buttons or text commands to change steps/timers. It does not continuously see video. Audio and conversational transcripts are not saved by Sous. Settings navigation, a hidden tab, session end or vault locking stops voice. The optional browser voice-command mode remains available when the companion is off. See [voice details](docs/voice.md).
+Keep Gunicorn at **one worker**: unlocked credentials, analysis locks, and voice limits are process-local. Follow the [deployment guide](docs/deployment.md) for server setup, trusted hosts, HTTPS, deployment configuration, and rollback.
 
-## Local data and limits
+## Privacy and limitations
 
-Add recipes as JSON data; the bundled scrambled-eggs recipe is just the first example. See [recipe format](docs/recipes.md). Tracking and model prompts use the selected recipe's own instructions and visual cues.
+- **Media:** Sous does not persist raw camera frames, microphone audio, or conversational transcripts. Camera snapshots and active voice audio are sent to AWS for inference. Structured observations and cooking events are retained.
+- **Credentials:** The shared AWS connection is encrypted at rest using the vault passphrase. The unlock key stays in server memory; the vault locks after a restart.
+- **Usage:** Camera checks, recipe generation, and voice are billed to the shared AWS account. Shorter snapshot intervals increase inference usage.
+- **Voice capacity:** One voice stream can run across the instance at a time, including recipe creation. Streams stop after seven minutes and require an explicit restart.
+- **Visibility:** Monitoring uses intermittent still images. Camera placement, occlusion, and changes between snapshots can cause missed or incorrect transitions.
+- **Timers:** Keep Sous open and visible for timely alerts. There is no background notification service; returning to the app detects overdue timers.
+- **Scope:** Sous is an experimental cooking assistant. Its visual assessments cannot verify food safety or provide continuous supervision.
 
-SQLite account/session history, the shared encrypted vault and the persistent Flask secret live under ignored `instance/`. Images and raw audio are not stored by Sous. AWS receives snapshots when selected. Browser speech recognition may use an external service; it is optional.
+## Documentation
 
-Bedrock credentials entered in Settings are encrypted using your unlock passphrase; unlock after server restart. The unlock key is held only in server memory. Settings also controls the snapshot interval:10 seconds by default, adjustable from1–15 seconds. Only one analysis runs at a time.
+| Guide | Covers |
+| --- | --- |
+| [Docker setup](docs/docker.md) | Running, persistent storage, ports, and container behavior |
+| [AWS provider setup](docs/providers.md) | Shared connection, model selection, invocation access, and cost |
+| [Accounts](docs/accounts.md) | Administrator setup, ownership, and account recovery |
+| [Credential settings](docs/settings.md) | Encrypted vault and preference behavior |
+| [Recipes](docs/recipes.md) | Recipe data, completion cues, and bundled examples |
+| [Cooking tools](docs/cooking-tools.md) | Timers, preparation, history, and monitoring status |
+| [Voice](docs/voice.md) | Conversational audio, camera look, and voice recipe creation |
+| [Deployment](docs/deployment.md) | CI/CD, GHCR, Nginx, HTTPS, and rollback |
+| [Validation](docs/validation.md) | Recorded verification and remaining limits |
 
-Keep Sous open and visible for timer alerts, including while viewing Recipes or Settings. Returning restores overdue timers; there is no background notification service. Resume monitoring explicitly after a reload or restart.
+See the [documentation index](docs/README.md) for architecture, API contracts, and earlier design specifications.
 
-Sous is an experimental assistant, cannot verify food safety, and does not replace supervision.
+## Project
 
-## Project references
-
-- [Plan](PLAN.md)
-- [Current status](STATUS.md)
-- [Documentation index](docs/README.md)
-- [Agent workflow](AGENTS.md)
-- [Agent communications](agents/communications.md)
+Sous was developed for the Human-AI Interaction course at Carnegie Mellon University by Rachit Jaiswal, Andrea Zhang, Dora Chen, and Varrshitha Kumar.
